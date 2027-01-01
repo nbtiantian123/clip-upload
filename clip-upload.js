@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.0
+// @version 0.1.1
 // @author Muse 貞德
 // @permissions discord-write messages native
 "use strict";
@@ -20,6 +20,14 @@
 
   let nativeLib = null;
   let busy = false;
+  // The composer button's ctx.channelId is sometimes null on desktop
+  // (hit on-client 2027-01-02), so remember the last channel seen from
+  // history loads and message sends as a fallback, like anon-names.
+  let lastChannelId = null;
+
+  function noteChannel(id) {
+    if (typeof id === "string" && /^\d+$/.test(id)) lastChannelId = id;
+  }
 
   function log(msg) {
     try { phoenix.log.info("clip-upload: " + msg); } catch (e) { /* logger must not kill the flow */ }
@@ -164,12 +172,15 @@
   }
 
   async function uploadClip(ctx) {
-    const channelId = ctx && ctx.channelId;
+    if (ctx && ctx.channelId) noteChannel(ctx.channelId);
+    const channelId = (ctx && ctx.channelId) || lastChannelId;
     if (!channelId) {
       toast("讀不到目前頻道，先切換到要上傳的頻道再按一次");
-      log("no channelId in composer context, abort");
+      log("no channelId in composer context and none remembered, abort");
       return;
     }
+    log("target channel " + channelId +
+      (ctx && ctx.channelId ? " (from composer)" : " (remembered fallback)"));
     if (!phoenix.native) {
       toast("native 權限還沒接受：重新啟用插件並在警告對話框按接受");
       log("phoenix.native missing (not accepted yet)");
@@ -240,7 +251,7 @@
     if (totalSize > CLIP_SIZE_LIMIT) {
       lines.push("注意：超過 Clip 的 100 MiB 預設上限，可能被拒絕");
     }
-    lines.push("將以 Clip 形式送到目前頻道。");
+    lines.push("將以 Clip 形式送到頻道 " + channelId + "。");
 
     const choice = await phoenix.ui.choose({
       title: "以 Clip 上傳",
@@ -333,6 +344,35 @@
     + '<path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm6 4.5v7l6-3.5-6-3.5z"/>'
     + '</svg>';
 
+  // Remember the open channel: history loads (GET /channels/{id}/messages)
+  // fire on every channel switch, and sends carry the channel in ctx.
+  // onResponse is gated by discord-write, which this plugin already has.
+  if (typeof phoenix !== "undefined" && phoenix.discord && phoenix.discord.onResponse) {
+    try {
+      phoenix.discord.onResponse(
+        { method: "GET", pathPrefix: "/channels/" },
+        (res) => {
+          try {
+            const m = res && res.path && res.path.match(/^\/channels\/(\d+)\/messages/);
+            if (m) noteChannel(m[1]);
+          } catch (e) { /* never disturb the client's own traffic */ }
+        }
+      );
+      log("channel history hook registered");
+    } catch (e) {
+      logError("onResponse registration failed: " + (e && e.message));
+    }
+  }
+  if (typeof phoenix !== "undefined" && phoenix.messages && phoenix.messages.onSend) {
+    try {
+      phoenix.messages.onSend((text, ctx) => {
+        try { if (ctx) noteChannel(ctx.channelId); } catch (e) { /* observe only */ }
+      });
+    } catch (e) {
+      logError("onSend registration failed: " + (e && e.message));
+    }
+  }
+
   if (typeof phoenix !== "undefined" && phoenix.ui && phoenix.ui.addComposerButton) {
     try {
       phoenix.ui.addComposerButton({
@@ -360,7 +400,7 @@
     module.exports = {
       slotId, parseParticipants, validApplicationId, titleFromFilename,
       clipFields, buildSlotBody, buildMessageBody, formatBytes,
-      uploadClip, FOOTER_BYTES,
+      uploadClip, noteChannel, FOOTER_BYTES,
     };
   }
 })();
