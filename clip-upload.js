@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.5
+// @version 0.1.6
 // @author Muse 貞德
 // @permissions discord-write messages native
 "use strict";
@@ -78,7 +78,7 @@
     },
     diagnostic: {
       type: "switch", title: "診斷模式",
-      description: "上傳失敗排查用：依序試一般附件對照組、短檔名/短標題 Clip、加上自己為參與者的 Clip，成功就停。會在頻道留下測試訊息，建議用私人頻道",
+      description: "上傳失敗排查用：依序試一般附件對照組、無 footer Clip（預期 50174）、關劇透 Clip、加自己為參與者的 Clip，成功就停。會在頻道留下測試訊息，建議用私人頻道",
       default: false,
     },
     spoiler: { type: "switch", title: "劇透（spoiler）", default: false },
@@ -279,7 +279,7 @@
       lines.push("注意：超過 Clip 的 100 MiB 預設上限，可能被拒絕");
     }
     if (settings.diagnostic) {
-      lines.push("診斷模式：依序試 (1) 一般附件對照組 (2) 短檔名 clip.mp4 + 短標題 Clip (3) 再加上自己為參與者，成功就停。會在頻道留下測試訊息。");
+      lines.push("診斷模式：依序試 (1) 一般附件對照組 (2) 無 footer Clip（預期 50174）(3) 關劇透 Clip (4) 再加上自己為參與者，成功就停。會在頻道留下測試訊息。");
     }
     lines.push("將以 Clip 形式送到頻道 " + channelId + "。");
 
@@ -315,7 +315,7 @@
       log("attempt " + label + ": requesting upload slot, file_size=" + o.totalSize +
         " filename=" + o.filename + " clip=" + (o.clip !== false) +
         " participants=" + o.participantIds.length +
-        " applicationId=" + (o.applicationId || "(none)"));
+        " applicationId=" + (o.applicationId || "(none)") + " spoiler=" + !!o.spoiler);
       const slotRes = await phoenix.discord.post(
         "/channels/" + channelId + "/attachments", buildSlotBody(o));
       if (!slotRes.ok) {
@@ -381,41 +381,61 @@
     }
 
     // Diagnostic mode: isolate which variable the server rejects.
+    // Self ID comes from the control message's author (me() returned null
+    // on-client), so step 4 needs no extra permission.
+    const shortOpts = Object.assign({}, opts, {
+      filename: "clip.mp4", title: "Clip", spoiler: false, remix: false,
+    });
+    const report = ["診斷模式結果（檔案 " + picked.filename + "，" +
+      formatBytes(picked.size) + "，" + (codecs.join("/") || "未知編碼") + "）："];
     let myId = null;
     try {
       const me = phoenix.discord.me ? await phoenix.discord.me() : null;
       if (me && me.id) myId = String(me.id);
     } catch (e) { log("me() failed: " + (e && e.message)); }
-    const shortOpts = Object.assign({}, opts, { filename: "clip.mp4", title: "Clip" });
-    const attempts = [
-      ["1 一般附件對照組（非 Clip）",
-        Object.assign({}, shortOpts, { clip: false, totalSize: picked.size }), false],
-      ["2 Clip 短檔名/短標題", shortOpts, appendBytes > 0],
-    ];
-    if (myId && participants.ids.indexOf(myId) === -1) {
-      attempts.push(["3 Clip + 自己為參與者",
-        Object.assign({}, shortOpts, { participantIds: participants.ids.concat([myId]) }),
-        appendBytes > 0]);
-    }
-    const report = ["診斷模式結果（檔案 " + picked.filename + "，" +
-      formatBytes(picked.size) + "，" + (codecs.join("/") || "未知編碼") + "）："];
-    for (const [label, attemptOpts, appendFooter] of attempts) {
+
+    async function runAttempt(label, attemptOpts, appendFooter) {
       const result = await attempt(label, attemptOpts, appendFooter);
       if (result.ok) {
         const att = (result.sent.attachments || [])[0] || {};
         report.push(label + "：成功（message=" + result.sent.id +
           "，flags=" + att.flags + "）");
-        if (attemptOpts.clip !== false) {
-          localNote(channelId, report.join("\n"));
-          reportSuccess(result.sent);
-          return;
+        if (!myId && result.sent.author && result.sent.author.id) {
+          myId = String(result.sent.author.id);
         }
       } else {
         report.push(label + "：失敗（" + result.stage + " HTTP " + result.status +
           "）" + result.body);
       }
+      return result;
     }
-    if (!myId) report.push("（讀不到自己的 ID，略過第 3 步）");
+
+    const control = await runAttempt("1 一般附件對照組（非 Clip）",
+      Object.assign({}, shortOpts, { clip: false, totalSize: picked.size }), false);
+    // No footer: a healthy clip validator answers 50174 here. A 500 means
+    // the server dies before/regardless of footer validation.
+    await runAttempt("2 Clip 無 footer（預期 50174）",
+      Object.assign({}, shortOpts, { totalSize: picked.size }), false);
+    const plain = await runAttempt("3 Clip 關劇透/短檔名/短標題",
+      shortOpts, appendBytes > 0);
+    if (plain.ok) {
+      localNote(channelId, report.join("\n"));
+      reportSuccess(plain.sent);
+      return;
+    }
+    if (myId && participants.ids.indexOf(myId) === -1) {
+      const withSelf = await runAttempt("4 Clip + 自己為參與者",
+        Object.assign({}, shortOpts, {
+          participantIds: participants.ids.concat([myId]),
+        }), appendBytes > 0);
+      if (withSelf.ok) {
+        localNote(channelId, report.join("\n"));
+        reportSuccess(withSelf.sent);
+        return;
+      }
+    } else if (!myId) {
+      report.push("（讀不到自己的 ID，略過第 4 步）");
+    }
     localNote(channelId, report.join("\n"));
     toast("診斷完成，結果在頻道的本機訊息");
   }
