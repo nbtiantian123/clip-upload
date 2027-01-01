@@ -1,0 +1,204 @@
+// Node mock tests for clip-upload.js payload assembly and flow.
+// A mock only proves the payloads match what we intended to send; it does
+// not prove Discord accepts them. On-client test is the real check.
+// Run: node tests/test-clip-upload.js
+"use strict";
+const assert = require("assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+// ---- phoenix mock (installed before requiring the plugin) ----
+const calls = { posts: [], native: [], toasts: [], locals: [], chooses: [] };
+let pickResult = null;
+let slotResponse = null;
+let messageResponse = null;
+let chooseResult = 0;
+const settingsValues = { title: "", message: "", participants: "", applicationId: "", spoiler: false, remix: false };
+
+function resetMocks() {
+  calls.posts = []; calls.native = []; calls.toasts = [];
+  calls.locals = []; calls.chooses = [];
+  pickResult = {
+    ok: true, path: "C:\\Videos\\teamfight.mp4", filename: "teamfight.mp4",
+    size: 1000, isMp4: true, brand: "isom", codecs: ["avc1", "mp4a"],
+    durationSecs: 30.5, width: 1920, height: 1080,
+    hasClipFooter: false, footerMetadata: null, appendBytes: 22,
+  };
+  slotResponse = {
+    ok: true, status: 200,
+    json: () => ({ attachments: [{ id: "999", upload_url: "https://upload.example/x", upload_filename: "abc/teamfight.mp4" }] }),
+    text: () => "",
+  };
+  messageResponse = {
+    ok: true, status: 200,
+    json: () => ({
+      id: "555",
+      attachments: [{ id: "777", flags: 1, title: "teamfight", clip_created_at: "2027-01-02T00:00:00.000Z", clip_participants: [] }],
+    }),
+    text: () => "",
+  };
+  chooseResult = 0;
+  Object.assign(settingsValues, { title: "", message: "", participants: "", applicationId: "", spoiler: false, remix: false });
+}
+
+global.phoenix = {
+  log: { info() {}, error() {} },
+  settings: { define: () => settingsValues },
+  ui: {
+    toast: (m) => calls.toasts.push(m),
+    choose: async (opts) => { calls.chooses.push(opts); return chooseResult; },
+    addComposerButton: () => {},
+  },
+  messages: { addLocal: (ch, text) => calls.locals.push({ ch, text }) },
+  native: {
+    load: async () => 1,
+    call: (lib, name, payload) => {
+      calls.native.push({ name, payload: JSON.parse(payload) });
+      if (name === "pick_clip_file") return JSON.stringify(pickResult);
+      if (name === "upload_clip") {
+        const req = JSON.parse(payload);
+        return JSON.stringify({ ok: true, status: 200, bytesSent: 1000 + (req.appendFooter ? 22 : 0), appendedFooter: req.appendFooter });
+      }
+      return "{}";
+    },
+  },
+  discord: {
+    post: async (path, body) => {
+      calls.posts.push({ path, body });
+      return path.endsWith("/attachments") ? slotResponse : messageResponse;
+    },
+  },
+};
+
+// Load the plugin as shipped; its DLL_URL/DLL_SHA256 point at the GitHub
+// Release, and the mock native.load accepts them without downloading.
+resetMocks();
+const source = fs.readFileSync(path.join(__dirname, "..", "clip-upload.js"), "utf8");
+const tmpPlugin = path.join(os.tmpdir(), "clip-upload-test-plugin.js");
+fs.writeFileSync(tmpPlugin, source);
+delete require.cache[tmpPlugin];
+const plugin = require(tmpPlugin);
+
+async function main() {
+  // parseParticipants
+  assert.deepStrictEqual(plugin.parseParticipants(""), { ok: true, ids: [] });
+  assert.deepStrictEqual(
+    plugin.parseParticipants("111111111111111111, 222222222222222222 111111111111111111"),
+    { ok: true, ids: ["111111111111111111", "222222222222222222"] });
+  assert.strictEqual(plugin.parseParticipants("not-an-id").ok, false);
+  assert.strictEqual(plugin.parseParticipants("123").ok, false);
+
+  // validApplicationId
+  assert.deepStrictEqual(plugin.validApplicationId(""), { ok: true, id: null });
+  assert.deepStrictEqual(plugin.validApplicationId(" 123456789012345678 "),
+    { ok: true, id: "123456789012345678" });
+  assert.strictEqual(plugin.validApplicationId("abc").ok, false);
+
+  // titleFromFilename
+  assert.strictEqual(plugin.titleFromFilename("teamfight.mp4"), "teamfight");
+  assert.strictEqual(plugin.titleFromFilename("a.b.c.mp4"), "a.b.c");
+
+  // slotId is snowflake-shaped digits
+  assert.ok(/^\d+$/.test(plugin.slotId(Date.now(), 0.5)));
+
+  // Payload shapes match the gist field for field.
+  const opts = {
+    filename: "teamfight.mp4", totalSize: 1022, slotId: "42",
+    message: "hi", title: "Epic", participantIds: ["111111111111111111"],
+    applicationId: null, spoiler: true, remix: false,
+    createdAt: "2027-01-02T00:00:00.000Z",
+    uploadedFilename: "abc/teamfight.mp4",
+  };
+  assert.deepStrictEqual(plugin.buildSlotBody(opts), {
+    content: "hi",
+    files: [{
+      filename: "teamfight.mp4", file_size: 1022, id: "42",
+      is_clip: true, is_spoiler: true, is_remix: false, is_thumbnail: false,
+      clip_created_at: "2027-01-02T00:00:00.000Z",
+      clip_participant_ids: ["111111111111111111"],
+      title: "Epic", application_id: null,
+    }],
+  });
+  assert.deepStrictEqual(plugin.buildMessageBody(opts), {
+    content: "hi",
+    attachments: [{
+      id: "0", filesize: 1022, filename: "teamfight.mp4",
+      uploaded_filename: "abc/teamfight.mp4",
+      is_clip: true, is_spoiler: true, is_remix: false, is_thumbnail: false,
+      clip_created_at: "2027-01-02T00:00:00.000Z",
+      clip_participant_ids: ["111111111111111111"],
+      title: "Epic", application_id: null,
+    }],
+  });
+
+  // Full flow: plain MP4 gets the footer appended in flight, so the
+  // declared file_size is size + 22 and upload_clip is told to append.
+  resetMocks();
+  await plugin.uploadClip({ channelId: "123456789012345678" });
+  assert.strictEqual(calls.posts.length, 2);
+  assert.strictEqual(calls.posts[0].path, "/channels/123456789012345678/attachments");
+  assert.strictEqual(calls.posts[0].body.files[0].file_size, 1022);
+  assert.strictEqual(calls.posts[0].body.files[0].is_clip, true);
+  assert.strictEqual(calls.posts[0].body.files[0].title, "teamfight");
+  const uploadCall = calls.native.find((c) => c.name === "upload_clip");
+  assert.strictEqual(uploadCall.payload.appendFooter, true);
+  assert.strictEqual(calls.posts[1].path, "/channels/123456789012345678/messages");
+  assert.strictEqual(calls.posts[1].body.attachments[0].uploaded_filename, "abc/teamfight.mp4");
+  assert.strictEqual(calls.posts[1].body.attachments[0].filesize, 1022);
+  assert.ok(calls.locals[0].text.includes("flags=1"));
+
+  // Already-stamped clip: no append, metadata fills participants/app/title.
+  resetMocks();
+  pickResult.hasClipFooter = true;
+  pickResult.appendBytes = 0;
+  pickResult.footerMetadata = {
+    applicationId: "123456789012345678", applicationName: "League of Legends",
+    users: ["111111111111111111", "222222222222222222"], version: 1,
+  };
+  await plugin.uploadClip({ channelId: "123456789012345678" });
+  assert.strictEqual(calls.posts[0].body.files[0].file_size, 1000);
+  assert.strictEqual(calls.posts[0].body.files[0].title, "League of Legends");
+  assert.deepStrictEqual(calls.posts[0].body.files[0].clip_participant_ids,
+    ["111111111111111111", "222222222222222222"]);
+  assert.strictEqual(calls.posts[0].body.files[0].application_id, "123456789012345678");
+  assert.strictEqual(calls.native.find((c) => c.name === "upload_clip").payload.appendFooter, false);
+
+  // Confirm cancelled: nothing is sent.
+  resetMocks();
+  chooseResult = 1;
+  await plugin.uploadClip({ channelId: "123456789012345678" });
+  assert.strictEqual(calls.posts.length, 0);
+
+  // Non-MP4 and bad participant id stop before any request.
+  resetMocks();
+  pickResult.isMp4 = false;
+  await plugin.uploadClip({ channelId: "123456789012345678" });
+  assert.strictEqual(calls.posts.length, 0);
+
+  resetMocks();
+  settingsValues.participants = "oops";
+  await plugin.uploadClip({ channelId: "123456789012345678" });
+  assert.strictEqual(calls.posts.length, 0);
+
+  // 50174 from the message POST is surfaced locally with the hint.
+  resetMocks();
+  messageResponse = {
+    ok: false, status: 400,
+    json: () => ({}),
+    text: () => '{"message":"Not a valid clip","code":50174}',
+  };
+  await plugin.uploadClip({ channelId: "123456789012345678" });
+  assert.strictEqual(calls.posts.length, 2);
+  assert.ok(calls.locals[0].text.includes("50174"));
+  assert.ok(calls.locals[0].text.includes("H.264"));
+
+  // No channel: early exit.
+  resetMocks();
+  await plugin.uploadClip({ channelId: null });
+  assert.strictEqual(calls.posts.length, 0);
+
+  console.log("all clip-upload mock tests passed");
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
