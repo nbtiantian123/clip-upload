@@ -556,9 +556,22 @@ fn parse_stsd(content: &[u8]) -> Vec<String> {
 
 /// The exact byte stream PUT to Discord: the file as-is, plus the clip
 /// footer when the file does not already carry the marker.
-fn upload_reader(file: std::fs::File, append_footer: bool) -> impl Read {
+fn upload_reader(
+    file: std::fs::File,
+    append_footer: bool,
+    footer_json: Option<&str>,
+) -> impl Read {
     let footer: Vec<u8> = if append_footer {
-        clip_footer().to_vec()
+        match footer_json {
+            // Marker + caller-supplied metadata JSON (diagnostic: real
+            // clips carry id/applicationId/users, not just "{}").
+            Some(json) => {
+                let mut f = clip_footer()[..20].to_vec();
+                f.extend_from_slice(json.as_bytes());
+                f
+            }
+            None => clip_footer().to_vec(),
+        }
     } else {
         Vec::new()
     };
@@ -577,6 +590,7 @@ fn upload_clip_impl(req: &serde_json::Value) -> serde_json::Value {
         .get("appendFooter")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let footer_json = req.get("footerJson").and_then(|v| v.as_str());
     if path.is_empty() {
         return err("缺少 path");
     }
@@ -595,8 +609,13 @@ fn upload_clip_impl(req: &serde_json::Value) -> serde_json::Value {
 
     // Stream the file, then the clip footer in flight. The file on disk is
     // never touched.
-    let total = size + if append_footer { clip_footer().len() as u64 } else { 0 };
-    let reader = upload_reader(file, append_footer);
+    let footer_len = if append_footer {
+        footer_json.map(|j| 20 + j.len()).unwrap_or(clip_footer().len()) as u64
+    } else {
+        0
+    };
+    let total = size + footer_len;
+    let reader = upload_reader(file, append_footer, footer_json);
 
     let agent = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(1800))
@@ -766,7 +785,7 @@ mod tests {
         let path = temp_file("reader.mp4", &original);
 
         let mut sent = Vec::new();
-        upload_reader(std::fs::File::open(&path).unwrap(), true)
+        upload_reader(std::fs::File::open(&path).unwrap(), true, None)
             .read_to_end(&mut sent)
             .unwrap();
         assert_eq!(sent.len(), original.len() + 22);
@@ -776,7 +795,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), original);
 
         let mut sent = Vec::new();
-        upload_reader(std::fs::File::open(&path).unwrap(), false)
+        upload_reader(std::fs::File::open(&path).unwrap(), false, None)
             .read_to_end(&mut sent)
             .unwrap();
         assert_eq!(sent, original);
