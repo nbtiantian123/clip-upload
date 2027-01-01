@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.18
+// @version 0.1.19
 // @author Muse 貞德
 // @permissions discord-read discord-write messages native
 "use strict";
@@ -9,14 +9,14 @@
   // native.load downloads it on first use, verifies the SHA-256, and caches
   // it. A rebuilt DLL needs a new URL and hash here, uploaded before the
   // updated JS is installed.
-  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.5/clip-upload-native.dll";
-  const DLL_SHA256 = "528af66689a6bd98a42d1aafb926d8ffb738d503d697c3c01e20837003363d1c";
+  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.6/clip-upload-native.dll";
+  const DLL_SHA256 = "62c785d8e15a4f2f5d6b81c9a5a04d05f20de43b5b479ab8ea3076a00a22b9ae";
 
   // The clip footer the native side appends in flight: "uuid" + the
   // hardcoded 16-byte UUID + "{}" = 22 bytes, exactly what Discord's
   // updateClipMetadata(path, "{}") appends. JS only needs the length,
   // to declare the true file_size when requesting the upload slot.
-  const FOOTER_BYTES = 22;
+  const FOOTER_BYTES = 26; // uuid box: size+"uuid"+16B UUID+"{}"
   const CLIP_SIZE_LIMIT = 100 * 1024 * 1024; // clips get a 100 MiB default limit
   // A real clip's footer carries a JPEG thumbnail data URI; diagnostic
   // round 4 tests whether the server requires it. 320x180 test frame.
@@ -565,7 +565,7 @@
     });
     const step = await runAttempt("1 完全仿造真 Clip（檔名/ID/Application ID/footer）",
       Object.assign({}, mimicOpts, {
-        totalSize: picked.size + 20 + footerJson.length,
+        totalSize: picked.size + 24 + footerJson.length,
       }), appendBytes > 0, footerJson);
     if (step.ok) {
       localNote(channelId, report.join("\n"));
