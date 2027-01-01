@@ -137,14 +137,23 @@ const CLIP_MARKER: [u8; 20] = [
     0x88, 0xF0, 0x83, 0xF5, 0x7A, 0x75, 0xA5, 0xEF,
 ];
 
-/// What updateClipMetadata(path, "{}") appends: marker + "{}". 22 bytes,
-/// appended in flight.
-fn clip_footer() -> [u8; 22] {
-    let mut out = [0u8; 22];
-    out[..20].copy_from_slice(&CLIP_MARKER);
-    out[20] = b'{';
-    out[21] = b'}';
+/// A real clip's footer is a proper MP4 uuid box at EOF:
+/// [u32 BE box size]["uuid"][16-byte clip UUID][metadata JSON]
+/// (verified 2027-01-02 on a clip-library file: uuid box size 54788,
+/// JSON with id/createdAt/version 6/users/length/thumbnail/...).
+/// Appending the marker without the size prefix makes an invalid box
+/// (size reads as "uuid" = 0x75756964) and Discord answered HTTP 500.
+fn clip_footer_box(json: &str) -> Vec<u8> {
+    let total = 4 + CLIP_MARKER.len() + json.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&(total as u32).to_be_bytes());
+    out.extend_from_slice(&CLIP_MARKER);
+    out.extend_from_slice(json.as_bytes());
     out
+}
+
+fn clip_footer() -> Vec<u8> {
+    clip_footer_box("{}")
 }
 
 fn pick_clip_file_impl() -> serde_json::Value {
@@ -579,12 +588,8 @@ fn upload_reader(
         match footer_json {
             // Marker + caller-supplied metadata JSON (diagnostic: real
             // clips carry id/applicationId/users, not just "{}").
-            Some(json) => {
-                let mut f = clip_footer()[..20].to_vec();
-                f.extend_from_slice(json.as_bytes());
-                f
-            }
-            None => clip_footer().to_vec(),
+            Some(json) => clip_footer_box(json),
+            None => clip_footer(),
         }
     } else {
         Vec::new()
@@ -624,7 +629,7 @@ fn upload_clip_impl(req: &serde_json::Value) -> serde_json::Value {
     // Stream the file, then the clip footer in flight. The file on disk is
     // never touched.
     let footer_len = if append_footer {
-        footer_json.map(|j| 20 + j.len()).unwrap_or(clip_footer().len()) as u64
+        footer_json.map(|j| 24 + j.len()).unwrap_or(clip_footer().len()) as u64
     } else {
         0
     };
@@ -664,13 +669,14 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn footer_is_marker_plus_empty_json() {
+    fn footer_is_uuid_box_plus_empty_json() {
         let footer = clip_footer();
-        assert_eq!(footer.len(), 22);
-        assert_eq!(&footer[20..], b"{}");
-        assert_eq!(&footer[..4], b"uuid");
+        assert_eq!(footer.len(), 26);
+        assert_eq!(&footer[..4], &26u32.to_be_bytes());
+        assert_eq!(&footer[24..], b"{}");
+        assert_eq!(&footer[4..8], b"uuid");
         assert_eq!(
-            &footer[4..20],
+            &footer[8..24],
             &[
                 0xA1, 0xC8, 0x52, 0x99, 0x33, 0x46, 0x4D, 0xB8, 0x88, 0xF0, 0x83, 0xF5, 0x7A, 0x75,
                 0xA5, 0xEF
@@ -746,7 +752,7 @@ mod tests {
         assert_eq!(out["width"], 1920);
         assert_eq!(out["height"], 1080);
         assert_eq!(out["hasClipFooter"], false);
-        assert_eq!(out["appendBytes"], 22);
+        assert_eq!(out["appendBytes"], 26);
         assert_eq!(out["size"], bytes.len());
     }
 
@@ -802,7 +808,7 @@ mod tests {
         upload_reader(std::fs::File::open(&path).unwrap(), true, None)
             .read_to_end(&mut sent)
             .unwrap();
-        assert_eq!(sent.len(), original.len() + 22);
+        assert_eq!(sent.len(), original.len() + 26);
         assert_eq!(&sent[..original.len()], &original[..]);
         assert_eq!(&sent[original.len()..], &clip_footer()[..]);
         // The file on disk is untouched.
