@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 1.0.0
+// @version 1.0.1
 // @author Muse 貞德
 // @permissions discord-read discord-write messages native
 "use strict";
@@ -139,7 +139,7 @@
     },
     manualChannelId: {
       type: "text", title: "目標頻道 ID（手動）",
-      description: "偵測不到頻道時的保底：填頻道 ID（開發者模式右鍵頻道複製），會出現在選擇清單最上方",
+      description: "填頻道 ID（開發者模式右鍵頻道複製）後，清單會以它為預設（藍色按鈕）；留空則預設目前所在頻道",
       default: "",
     },
     uploadFilename: {
@@ -272,13 +272,18 @@
     // load / typing / send hooks fire in the open channel). It is
     // still an explicit pick from the list, never a silent upload.
     const currentId = ctxChannelId || lastChannelId;
-    const candidates = [];
-    if (currentId) {
-      candidates.push({ id: currentId, label: "目前所在：頻道 " + currentId });
-    }
     const manualId = str(settings.manualChannelId).trim();
-    if (/^\d{17,20}$/.test(manualId) && manualId !== currentId) {
+    const manualValid = /^\d{17,20}$/.test(manualId);
+    log("manualChannelId setting=" + (manualId || "(empty)") +
+      (manualId && !manualValid ? " (invalid, ignored)" : ""));
+    const candidates = [];
+    // A manually configured channel is the user's explicit choice, so
+    // it becomes the default (first/blue) entry; current channel next.
+    if (manualValid) {
       candidates.push({ id: manualId, label: "手動設定：頻道 " + manualId });
+    }
+    if (currentId && currentId !== manualId) {
+      candidates.push({ id: currentId, label: "目前所在：頻道 " + currentId });
     }
     for (const c of recentChannels) {
       const id = String(c.id);
@@ -298,7 +303,7 @@
     }));
     const pick = await phoenix.ui.choose({
       title: "選擇目標頻道",
-      message: "藍色按鈕是目前所在頻道，確認 Clip 要送到哪裡：",
+      message: "藍色按鈕是預設頻道，確認 Clip 要送到哪裡：",
       options: candidates.map((c) => c.label).concat(["取消"]),
     });
     if (pick < 0 || pick >= candidates.length) {
