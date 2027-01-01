@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.8
+// @version 0.1.9
 // @author Muse 貞德
 // @permissions discord-write messages native
 "use strict";
@@ -214,32 +214,38 @@
   async function uploadClip(ctx) {
     const ctxChannelId = channelIdFrom(ctx);
     if (ctxChannelId) noteChannel(ctxChannelId);
-    let channelId = ctxChannelId || lastChannelId;
-    let channelSource = ctxChannelId ? "按鈕偵測" : "最近開啟的頻道";
+    // Always let the user pick the target from a list: detection is
+    // unreliable on desktop, and a remembered channel might not be where
+    // they want the clip. Detected channel first, then recent ones.
     if (!ctxChannelId) {
       log("composer ctx has no channelId (keys: " +
         (ctx ? Object.keys(ctx).join(",") : "no ctx") + ")");
     }
-    if (!ctxChannelId && recentChannels.length > 1) {
-      // Detection failed and several channels are plausible: ask instead
-      // of guessing (or aborting). Newest first.
-      const pick = await phoenix.ui.choose({
-        title: "選擇目標頻道",
-        message: "偵測不到目前頻道，從最近開啟的頻道選一個：",
-        options: recentChannels.map((c, i) =>
-          (i === 0 ? "最近：" : "") + "頻道 " + c.id).concat(["取消"]),
-      });
-      if (pick >= 0 && pick < recentChannels.length) {
-        channelId = String(recentChannels[pick].id);
-        channelSource = "手動選擇";
-        noteChannel(channelId);
-      }
+    const candidates = [];
+    if (ctxChannelId) candidates.push({ id: ctxChannelId, label: "目前頻道 " + ctxChannelId });
+    for (const c of recentChannels) {
+      const id = String(c.id);
+      if (id !== ctxChannelId) candidates.push({ id, label: "最近：頻道 " + id });
     }
-    if (!channelId) {
+    if (!candidates.length) {
       toast("讀不到目前頻道，先切換到要上傳的頻道再按一次");
-      log("no channelId in composer context and none remembered, abort");
+      log("no channel detected and none remembered, abort");
       return;
     }
+    const pick = await phoenix.ui.choose({
+      title: "選擇目標頻道",
+      message: ctxChannelId
+        ? "確認 Clip 要送到哪個頻道："
+        : "偵測不到目前頻道，從最近開啟的頻道選一個：",
+      options: candidates.map((c) => c.label).concat(["取消"]),
+    });
+    if (pick < 0 || pick >= candidates.length) {
+      log("channel pick cancelled");
+      return;
+    }
+    const channelId = candidates[pick].id;
+    const channelSource = pick === 0 && ctxChannelId ? "按鈕偵測" : "手動選擇";
+    noteChannel(channelId);
     log("target channel " + channelId + " (" + channelSource + ")");
     if (!phoenix.native) {
       toast("native 權限還沒接受：重新啟用插件並在警告對話框按接受");
