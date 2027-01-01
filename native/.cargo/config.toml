@@ -1,0 +1,6 @@
+# Cross-compile from the Muse VM with the mingw toolchain kept beside
+# chat-export. On Windows with MSVC, delete this file and build natively:
+#   cargo build --release
+[target.x86_64-pc-windows-gnu]
+linker = "/home/hatch/workspace/discord-chat-export/native/tools/bin/x86_64-w64-mingw32-gcc"
+ar = "llvm-ar"
