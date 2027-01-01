@@ -14,7 +14,8 @@ let pickResult = null;
 let slotResponse = null;
 let messageResponse = null;
 let chooseResult = 0;
-const settingsValues = { title: "", message: "", participants: "", applicationId: "", spoiler: false, remix: false };
+let messageQueue = [];
+const settingsValues = { title: "", message: "", participants: "", applicationId: "", uploadFilename: "", diagnostic: false, spoiler: false, remix: false };
 
 function resetMocks() {
   calls.posts = []; calls.native = []; calls.toasts = [];
@@ -39,7 +40,8 @@ function resetMocks() {
     text: () => "",
   };
   chooseResult = 0;
-  Object.assign(settingsValues, { title: "", message: "", participants: "", applicationId: "", spoiler: false, remix: false });
+  messageQueue = [];
+  Object.assign(settingsValues, { title: "", message: "", participants: "", applicationId: "", uploadFilename: "", diagnostic: false, spoiler: false, remix: false });
 }
 
 global.phoenix = {
@@ -67,10 +69,12 @@ global.phoenix = {
     },
   },
   discord: {
+    me: async () => ({ id: "333333333333333333" }),
     onResponse: (filter, fn) => { calls.onResponse = fn; },
     post: async (path, body) => {
       calls.posts.push({ path, body });
-      return path.endsWith("/attachments") ? slotResponse : messageResponse;
+      if (path.endsWith("/attachments")) return slotResponse;
+      return messageQueue.length ? messageQueue.shift() : messageResponse;
     },
   },
 };
@@ -208,6 +212,36 @@ async function main() {
   await plugin.uploadClip({ channelId: null });
   assert.strictEqual(calls.posts[0].path, "/channels/987654321098765432/attachments");
   assert.ok(calls.chooses[0].message.includes("987654321098765432"));
+
+  // Upload filename override: slot/message use clip.mp4, title from settings.
+  resetMocks();
+  settingsValues.uploadFilename = "clip.mp4";
+  await plugin.uploadClip({ channelId: "123456789012345678" });
+  assert.strictEqual(calls.posts[0].body.files[0].filename, "clip.mp4");
+  assert.strictEqual(calls.posts[1].body.attachments[0].filename, "clip.mp4");
+
+  // Diagnostic mode: control succeeds, clip 500s, clip+self succeeds.
+  resetMocks();
+  settingsValues.diagnostic = true;
+  const fail500 = { ok: false, status: 500, json: () => null, text: () => "{\"message\":\"500\"}" };
+  messageQueue = [messageResponse, fail500, messageResponse];
+  await plugin.uploadClip({ channelId: "123456789012345678" });
+  assert.strictEqual(calls.posts.length, 6);
+  // Attempt 1 is a plain attachment: no clip fields, no footer append.
+  assert.strictEqual(calls.posts[0].body.files[0].is_clip, undefined);
+  assert.strictEqual(calls.posts[0].body.files[0].file_size, 1000);
+  assert.strictEqual(calls.posts[1].body.attachments[0].is_clip, undefined);
+  // Attempt 2 is a clip with short filename/title.
+  assert.strictEqual(calls.posts[2].body.files[0].filename, "clip.mp4");
+  assert.strictEqual(calls.posts[2].body.files[0].title, "Clip");
+  assert.deepStrictEqual(calls.posts[2].body.files[0].clip_participant_ids, []);
+  // Attempt 3 adds self as participant.
+  assert.deepStrictEqual(calls.posts[4].body.files[0].clip_participant_ids,
+    ["333333333333333333"]);
+  const report = calls.locals.map((l) => l.text).join("\n");
+  assert.ok(report.includes("1 一般附件對照組（非 Clip）：成功"));
+  assert.ok(report.includes("2 Clip 短檔名/短標題：失敗（訊息 POST HTTP 500）"));
+  assert.ok(report.includes("3 Clip + 自己為參與者：成功"));
 
   console.log("all clip-upload mock tests passed");
 }
