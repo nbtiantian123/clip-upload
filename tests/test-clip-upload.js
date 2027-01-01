@@ -229,20 +229,23 @@ async function main() {
   assert.strictEqual(calls.posts[0].body.files[0].filename, "clip.mp4");
   assert.strictEqual(calls.posts[1].body.attachments[0].filename, "clip.mp4");
 
-  // Diagnostic round 4: footer v6+length+thumbnail succeeds.
+  // Diagnostic round 5: exact real-clip mimic succeeds.
   resetMocks();
   chooseQueue = [0, 1]; // pick channel, then diagnostic mode
-  settingsValues.spoiler = true;
   messageQueue = [messageResponse];
   await plugin.uploadClip({ channelId: "123456789012345678" });
   assert.strictEqual(calls.posts.length, 2);
+  assert.ok(/^League_of_Legends_[0-9a-f-]{36}\.mp4$/
+    .test(calls.posts[0].body.files[0].filename));
+  assert.strictEqual(calls.posts[0].body.files[0].application_id,
+    "1402418696126992445");
   const uploads = calls.native.filter((c) => c.name === "upload_clip");
   const footer = JSON.parse(uploads[0].payload.footerJson);
   assert.strictEqual(footer.version, 6);
-  assert.ok(typeof footer.length === "number");
-  assert.ok(footer.thumbnail.startsWith("data:image/jpeg;base64,"));
+  assert.strictEqual(footer.applicationId, "1402418696126992445");
+  assert.ok(calls.posts[0].body.files[0].filename.includes(footer.id));
   const report = calls.locals.map((l) => l.text).join("\n");
-  assert.ok(report.includes("1 footer v6+length+thumbnail：成功"));
+  assert.ok(report.includes("1 完全仿造真 Clip（檔名/ID/Application ID/footer）：成功"));
 
   // Channel detection fallback: ctx has no channelId, recent channels
   // exist -> user picks from the list, upload goes to the picked channel.
