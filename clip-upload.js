@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.11
+// @version 0.1.12
 // @author Muse 貞德
 // @permissions discord-read discord-write messages native
 "use strict";
@@ -385,14 +385,14 @@
     if (totalSize > CLIP_SIZE_LIMIT) {
       lines.push("注意：超過 Clip 的 100 MiB 預設上限，可能被拒絕");
     }
-    lines.push("選「診斷模式」會依序試 (1) Clip + Application ID (2) Clip + 完整 footer metadata (3) 兩者都加，成功就停，會在頻道留下測試訊息。");
+    lines.push("選「診斷模式」會依序試 (1) Clip 全套欄位（標題+Application ID+自己為參與者）(2) 再加完整 footer metadata，成功就停，會在頻道留下測試訊息。");
     lines.push("目標頻道：" + (channelName ? channelName + "（" + channelId + "）" : channelId) +
       "（" + channelSource + "）");
 
     const choice = await phoenix.ui.choose({
       title: "以 Clip 上傳",
       message: lines.join("\n"),
-      options: ["上傳", "診斷模式（三步對照）", "取消"],
+      options: ["上傳", "診斷模式（兩步對照）", "取消"],
     });
     if (choice !== 0 && choice !== 1) { log("confirm cancelled"); return; }
     const diagnostic = choice === 1;
@@ -501,6 +501,13 @@
       const me = phoenix.discord.me ? await phoenix.discord.me() : null;
       if (me && me.id) myId = String(me.id);
     } catch (e) { log("me() failed: " + (e && e.message)); }
+    if (!myId) {
+      try {
+        const res = await phoenix.discord.get("/users/@me");
+        if (res.ok && res.json() && res.json().id) myId = String(res.json().id);
+      } catch (e) { log("users/@me failed: " + (e && e.message)); }
+    }
+    log("diagnostic myId=" + (myId || "(unknown)"));
 
     async function runAttempt(label, attemptOpts, appendFooter, footerJson) {
       const result = await attempt(label, attemptOpts, appendFooter, footerJson);
@@ -518,12 +525,16 @@
       return result;
     }
 
-    // Round 1 proved: pipeline fine, no-footer -> 50174 (validator
-    // alive), footer + clip fields -> 500 even without spoiler, with
-    // short names, and with self as participant. Remaining variables:
-    // application_id absent, and footer metadata "{}" missing the
-    // fields a real clip carries (updateClipMetadata may fill them).
+    // Rounds 1-2 excluded pipeline, spoiler, names, empty participants
+    // alone, application_id alone, and footer metadata alone. A real
+    // library clip uploaded fine carrying title + application +
+    // participants together, which no synthetic attempt has combined.
     const diagAppId = app.id || "401518684763586560"; // League of Legends
+    const fullOpts = Object.assign({}, shortOpts, {
+      title: "League of Legends",
+      applicationId: diagAppId,
+      participantIds: myId ? [myId] : participants.ids,
+    });
     const footerJson = JSON.stringify({
       id: "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
         const r = Math.floor(Math.random() * 16);
@@ -531,24 +542,17 @@
       }),
       applicationId: diagAppId,
       applicationName: "League of Legends",
-      users: myId ? [myId] : participants.ids,
+      users: fullOpts.participantIds,
       version: 1,
     });
     const footerTotal = picked.size + 20 + footerJson.length;
-    const step1 = await runAttempt("1 Clip + Application ID",
-      Object.assign({}, shortOpts, { applicationId: diagAppId }),
-      appendBytes > 0);
+    const step1 = await runAttempt("1 Clip 全套欄位（標題+Application ID+自己為參與者）",
+      fullOpts, appendBytes > 0);
     if (!step1.ok) {
-      const step2 = await runAttempt("2 Clip + 完整 footer metadata",
-        Object.assign({}, shortOpts, { totalSize: footerTotal }),
+      const step2 = await runAttempt("2 Clip 全套欄位 + 完整 footer metadata",
+        Object.assign({}, fullOpts, { totalSize: footerTotal }),
         appendBytes > 0, footerJson);
-      if (!step2.ok) {
-        const step3 = await runAttempt("3 Clip + Application ID + 完整 footer",
-          Object.assign({}, shortOpts, {
-            applicationId: diagAppId, totalSize: footerTotal,
-          }), appendBytes > 0, footerJson);
-        if (step3.ok) { localNote(channelId, report.join("\n")); reportSuccess(step3.sent); return; }
-      } else { localNote(channelId, report.join("\n")); reportSuccess(step2.sent); return; }
+      if (step2.ok) { localNote(channelId, report.join("\n")); reportSuccess(step2.sent); return; }
     } else { localNote(channelId, report.join("\n")); reportSuccess(step1.sent); return; }
     localNote(channelId, report.join("\n"));
     toast("診斷完成，結果在頻道的本機訊息");
