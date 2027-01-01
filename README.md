@@ -1,4 +1,4 @@
-# clip-upload（Sunbird 插件 0.1.3，探針版）
+# clip-upload（Sunbird 插件 0.1.4，探針版）
 
 把本機 MP4 以 Discord **Clip** 的形式上傳到目前頻道：訊息框旁的
 composer button → 選 MP4 → 確認對話框（檔名、大小、編碼、標題、參與者）
@@ -121,6 +121,10 @@ hash；Sunbird 第一次使用時下載、驗證並快取，你只需要安裝 J
 
 ## 版本紀錄
 
+- 0.1.4：Application ID 設定欄位移到設定頁上方並補上取得方式說明
+  （本來就在設定裡，只是排在參與者下面）。DLL 不變，只需更新 JS。
+  Move the Application ID setting up the settings page with a note on
+  where to copy it from. DLL unchanged; update the JS only.
 - 0.1.3：訊息 POST 仍回 HTTP 500，payload 全面對齊 Equicord
   ClipUpload：上傳槽 id 改 "0" 並帶 original_content_type、
   Application ID 留空時省略欄位（不再送 null）、訊息帶
