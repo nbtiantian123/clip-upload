@@ -1,4 +1,4 @@
-# clip-upload（Sunbird 插件 0.1.1，探針版）
+# clip-upload（Sunbird 插件 0.1.2，探針版）
 
 把本機 MP4 以 Discord **Clip** 的形式上傳到目前頻道：訊息框旁的
 composer button → 選 MP4 → 確認對話框（檔名、大小、編碼、標題、參與者）
@@ -26,7 +26,9 @@ gist 分兩步：先用客戶端內部媒體引擎 `updateClipMetadata(path, "{}
   `version` 等欄位）；Discord Userdoccers 的訊息文件也寫了同樣的
   附加方式。真 Clip 檔就是 MP4 本體後面掛這串 footer。
 - 所以本插件**不修改你的原始檔案**：native DLL 在上傳 PUT 時把
-  22 bytes footer（`uuid` + UUID + `{}`）接在串流尾巴一起送出。
+  20 bytes marker（`uuid` + UUID，不帶 metadata JSON）接在串流尾巴
+  一起送出。0.1.1 曾照 gist 附加 marker + `{}`，訊息 POST 回
+  HTTP 500；0.1.2 改為 Userdoccers 文件寫的 marker-only 形式再驗證。
   選到的檔案若已內含 marker（真 Clip），就原樣上傳，並自動把檔案內
   的參與者 / Application ID / 應用名稱帶進設定缺口（設定欄位優先）。
 - **上傳欄位走 `discord-write` 原始請求**：`phoenix.discord.post`
@@ -54,8 +56,8 @@ gist 分兩步：先用客戶端內部媒體引擎 `updateClipMetadata(path, "{}
 - `native/` — Rust native DLL（Windows x86_64），兩個匯出：
   `pick_clip_file`（選檔＋唯讀檢查）、`upload_clip`（串流 PUT，
   必要時附加 footer）。`dist/clip-upload-native.dll` 是編好的
-  DLL（3,597,312 bytes，SHA-256
-  `35b0e26d3d508d8c52ab00fb14f2f849778da2c10febcf8d8bbdaf46777004c5`）。
+  DLL（3,596,800 bytes，SHA-256
+  `c8ccccb2c7dd028cf53c59ae531ffc963c149c02e25d4a71c885e2b7563a4aef`）。
 - `tests/test-clip-upload.js` — Node mock 測試（payload 形狀、完整
   流程、取消路徑、50174 呈現），`node tests/test-clip-upload.js`。
   mock 只證明 payload 符合預期，不證明 Discord 接受。
@@ -66,7 +68,7 @@ gist 分兩步：先用客戶端內部媒體引擎 `updateClipMetadata(path, "{}
 
 ## DLL 託管
 
-DLL 託管在 GitHub `nbtiantian123/clip-upload` 的 Release v0.1.0，
+DLL 託管在 GitHub `nbtiantian123/clip-upload` 的 Release v0.1.2，
 `clip-upload.js` 開頭的 `DLL_URL` / `DLL_SHA256` 已填入對應網址與
 hash；Sunbird 第一次使用時下載、驗證並快取，你只需要安裝 JS。
 之後重編 DLL 時順序是先上傳新 DLL、再交付新 JS，順序反了 hash
@@ -118,6 +120,12 @@ hash；Sunbird 第一次使用時下載、驗證並快取，你只需要安裝 J
 
 ## 版本紀錄
 
+- 0.1.2：上傳附加的 footer 改為只有 20 bytes marker（0.1.1 的
+  marker + `{}` 被伺服器回 HTTP 500）。DLL 已更新，安裝新 JS 即可，
+  第一次使用會自動下載新 DLL。
+  Append only the 20-byte clip marker in flight; marker + "{}" drew
+  HTTP 500 from the server. Install the new JS; the updated DLL
+  downloads on first use.
 - 0.1.1：修正桌面版按鈕讀不到目前頻道——插件會記住最後開啟的頻道
   當備援，確認對話框也顯示目標頻道 ID。DLL 不變，只需更新 JS。
   Fix the composer button not seeing the current channel on desktop by
