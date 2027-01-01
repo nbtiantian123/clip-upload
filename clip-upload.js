@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.2
+// @version 0.1.3
 // @author Muse 貞德
 // @permissions discord-write messages native
 "use strict";
@@ -9,14 +9,14 @@
   // native.load downloads it on first use, verifies the SHA-256, and caches
   // it. A rebuilt DLL needs a new URL and hash here, uploaded before the
   // updated JS is installed.
-  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.2/clip-upload-native.dll";
-  const DLL_SHA256 = "c8ccccb2c7dd028cf53c59ae531ffc963c149c02e25d4a71c885e2b7563a4aef";
+  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.3/clip-upload-native.dll";
+  const DLL_SHA256 = "e5755d10f3376f04aea46aa7b54370c42bdfcfd7a2abf28b9d4e934778501d07";
 
   // The clip footer the native side appends in flight: "uuid" + the
-  // hardcoded 16-byte UUID = 20 bytes (marker + "{}" drew HTTP 500
-  // on-client 2027-01-02). JS only needs the length,
+  // hardcoded 16-byte UUID + "{}" = 22 bytes, exactly what Discord's
+  // updateClipMetadata(path, "{}") appends. JS only needs the length,
   // to declare the true file_size when requesting the upload slot.
-  const FOOTER_BYTES = 20;
+  const FOOTER_BYTES = 22;
   const CLIP_SIZE_LIMIT = 100 * 1024 * 1024; // clips get a 100 MiB default limit
 
   let nativeLib = null;
@@ -112,7 +112,7 @@
   // The clip fields shared by the upload-slot request and the message
   // POST, following the gist's payload shape field for field.
   function clipFields(opts) {
-    return {
+    const fields = {
       is_clip: true,
       is_spoiler: !!opts.spoiler,
       is_remix: !!opts.remix,
@@ -120,8 +120,11 @@
       clip_created_at: opts.createdAt,
       clip_participant_ids: opts.participantIds,
       title: opts.title,
-      application_id: opts.applicationId || null,
     };
+    // Omit when empty rather than sending null (Equicord ClipUpload sends
+    // undefined, which drops out of the JSON; explicit null is unproven).
+    if (opts.applicationId) fields.application_id = opts.applicationId;
+    return fields;
   }
 
   function buildSlotBody(opts) {
@@ -130,14 +133,20 @@
       files: [Object.assign({
         filename: opts.filename,
         file_size: opts.totalSize,
-        id: opts.slotId,
-      }, clipFields(opts))],
+        id: "0",
+      }, clipFields(opts), {
+        original_content_type: "video/mp4",
+      })],
     };
   }
 
   function buildMessageBody(opts) {
     return {
       content: opts.message,
+      nonce: opts.nonce,
+      channel_id: opts.channelId,
+      sticker_ids: [],
+      type: 0,
       attachments: [Object.assign({
         id: "0",
         filesize: opts.totalSize,
@@ -264,7 +273,8 @@
     const opts = {
       filename: picked.filename,
       totalSize,
-      slotId: slotId(Date.now(), Math.random()),
+      nonce: slotId(Date.now(), Math.random()),
+      channelId,
       message,
       title,
       participantIds: participants.ids,
