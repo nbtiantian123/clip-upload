@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.7
+// @version 0.1.8
 // @author Muse 貞德
 // @permissions discord-write messages native
 "use strict";
@@ -25,9 +25,34 @@
   // (hit on-client 2027-01-02), so remember the last channel seen from
   // history loads and message sends as a fallback, like anon-names.
   let lastChannelId = null;
+  // Recent channels (newest first), persisted so detection survives a
+  // plugin reload / Discord restart instead of starting from nothing.
+  let recentChannels = [];
+  try {
+    const saved = phoenix.storage && phoenix.storage.get("recentChannels");
+    if (Array.isArray(saved)) {
+      recentChannels = saved.filter((c) => c && /^\d+$/.test(String(c.id)));
+      if (recentChannels.length) lastChannelId = String(recentChannels[0].id);
+    }
+  } catch (e) { /* storage unavailable: memory-only fallback */ }
 
   function noteChannel(id) {
-    if (typeof id === "string" && /^\d+$/.test(id)) lastChannelId = id;
+    if (typeof id !== "string" || !/^\d+$/.test(id)) return;
+    lastChannelId = id;
+    recentChannels = [{ id, at: Date.now() }]
+      .concat(recentChannels.filter((c) => String(c.id) !== id))
+      .slice(0, 8);
+    try {
+      if (phoenix.storage) phoenix.storage.set("recentChannels", recentChannels);
+    } catch (e) { /* persistence is best-effort */ }
+  }
+
+  // The channel id hides under different keys depending on the hook.
+  function channelIdFrom(ctx) {
+    if (!ctx) return null;
+    const id = ctx.channelId || ctx.channel_id ||
+      (ctx.channel && ctx.channel.id) || null;
+    return typeof id === "string" && /^\d+$/.test(id) ? id : null;
   }
 
   function log(msg) {
@@ -187,15 +212,35 @@
   }
 
   async function uploadClip(ctx) {
-    if (ctx && ctx.channelId) noteChannel(ctx.channelId);
-    const channelId = (ctx && ctx.channelId) || lastChannelId;
+    const ctxChannelId = channelIdFrom(ctx);
+    if (ctxChannelId) noteChannel(ctxChannelId);
+    let channelId = ctxChannelId || lastChannelId;
+    let channelSource = ctxChannelId ? "按鈕偵測" : "最近開啟的頻道";
+    if (!ctxChannelId) {
+      log("composer ctx has no channelId (keys: " +
+        (ctx ? Object.keys(ctx).join(",") : "no ctx") + ")");
+    }
+    if (!ctxChannelId && recentChannels.length > 1) {
+      // Detection failed and several channels are plausible: ask instead
+      // of guessing (or aborting). Newest first.
+      const pick = await phoenix.ui.choose({
+        title: "選擇目標頻道",
+        message: "偵測不到目前頻道，從最近開啟的頻道選一個：",
+        options: recentChannels.map((c, i) =>
+          (i === 0 ? "最近：" : "") + "頻道 " + c.id).concat(["取消"]),
+      });
+      if (pick >= 0 && pick < recentChannels.length) {
+        channelId = String(recentChannels[pick].id);
+        channelSource = "手動選擇";
+        noteChannel(channelId);
+      }
+    }
     if (!channelId) {
       toast("讀不到目前頻道，先切換到要上傳的頻道再按一次");
       log("no channelId in composer context and none remembered, abort");
       return;
     }
-    log("target channel " + channelId +
-      (ctx && ctx.channelId ? " (from composer)" : " (remembered fallback)"));
+    log("target channel " + channelId + " (" + channelSource + ")");
     if (!phoenix.native) {
       toast("native 權限還沒接受：重新啟用插件並在警告對話框按接受");
       log("phoenix.native missing (not accepted yet)");
@@ -274,7 +319,7 @@
       lines.push("注意：超過 Clip 的 100 MiB 預設上限，可能被拒絕");
     }
     lines.push("選「診斷模式」會依序試 (1) 一般附件對照組 (2) 無 footer Clip（預期 50174）(3) 關劇透 Clip (4) 加自己為參與者，成功就停，會在頻道留下測試訊息。");
-    lines.push("將以 Clip 形式送到頻道 " + channelId + "。");
+    lines.push("目標頻道：" + channelId + "（" + channelSource + "）");
 
     const choice = await phoenix.ui.choose({
       title: "以 Clip 上傳",
@@ -469,7 +514,7 @@
   if (typeof phoenix !== "undefined" && phoenix.messages && phoenix.messages.onSend) {
     try {
       phoenix.messages.onSend((text, ctx) => {
-        try { if (ctx) noteChannel(ctx.channelId); } catch (e) { /* observe only */ }
+        try { noteChannel(channelIdFrom(ctx)); } catch (e) { /* observe only */ }
       });
     } catch (e) {
       logError("onSend registration failed: " + (e && e.message));
