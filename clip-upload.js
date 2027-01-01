@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.16
+// @version 0.1.17
 // @author Muse 貞德
 // @permissions discord-read discord-write messages native
 "use strict";
@@ -403,6 +403,13 @@
     });
     if (choice !== 0 && choice !== 1) { log("confirm cancelled"); return; }
     const diagnostic = choice === 1;
+    if (diagnostic && picked.hasClipFooter) {
+      // Diagnostic variants only apply to files without a footer; a
+      // stamped/real clip uploads as-is and proves nothing.
+      toast("診斷要用沒有內含 footer 的檔案（例如 clip-test-720p.mp4）");
+      log("diagnostic on already-stamped file, abort");
+      return;
+    }
 
     const opts = {
       filename: uploadFilename,
