@@ -122,7 +122,7 @@ async function main() {
   // slot id "0", original_content_type, application_id omitted when empty,
   // message carries nonce/channel_id/sticker_ids/type.
   const opts = {
-    filename: "teamfight.mp4", totalSize: 1022, nonce: "42",
+    filename: "teamfight.mp4", totalSize: 1026, nonce: "42",
     channelId: "123456789012345678",
     message: "hi", title: "Epic", participantIds: ["111111111111111111"],
     applicationId: null, spoiler: true, remix: false,
@@ -132,7 +132,7 @@ async function main() {
   assert.deepStrictEqual(plugin.buildSlotBody(opts), {
     content: "hi",
     files: [{
-      filename: "teamfight.mp4", file_size: 1022, id: "0",
+      filename: "teamfight.mp4", file_size: 1026, id: "0",
       is_clip: true, is_spoiler: true, is_remix: false, is_thumbnail: false,
       clip_created_at: "2027-01-02T00:00:00.000Z",
       clip_participant_ids: ["111111111111111111"],
@@ -143,7 +143,7 @@ async function main() {
     content: "hi", nonce: "42", channel_id: "123456789012345678",
     sticker_ids: [], type: 0,
     attachments: [{
-      id: "0", filesize: 1022, filename: "teamfight.mp4",
+      id: "0", filesize: 1026, filename: "teamfight.mp4",
       uploaded_filename: "abc/teamfight.mp4",
       is_clip: true, is_spoiler: true, is_remix: false, is_thumbnail: false,
       clip_created_at: "2027-01-02T00:00:00.000Z",
@@ -158,14 +158,14 @@ async function main() {
   await plugin.uploadClip({ channelId: "123456789012345678" });
   assert.strictEqual(calls.posts.length, 2);
   assert.strictEqual(calls.posts[0].path, "/channels/123456789012345678/attachments");
-  assert.strictEqual(calls.posts[0].body.files[0].file_size, 1022);
+  assert.strictEqual(calls.posts[0].body.files[0].file_size, 1026);
   assert.strictEqual(calls.posts[0].body.files[0].is_clip, true);
   assert.strictEqual(calls.posts[0].body.files[0].title, "teamfight");
   const uploadCall = calls.native.find((c) => c.name === "upload_clip");
   assert.strictEqual(uploadCall.payload.appendFooter, true);
   assert.strictEqual(calls.posts[1].path, "/channels/123456789012345678/messages");
   assert.strictEqual(calls.posts[1].body.attachments[0].uploaded_filename, "abc/teamfight.mp4");
-  assert.strictEqual(calls.posts[1].body.attachments[0].filesize, 1022);
+  assert.strictEqual(calls.posts[1].body.attachments[0].filesize, 1026);
   assert.ok(calls.locals[0].text.includes("flags=1"));
 
   // Already-stamped clip: no append, metadata fills participants/app/title.
