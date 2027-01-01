@@ -178,7 +178,7 @@ async function main() {
 
   // Confirm cancelled: nothing is sent.
   resetMocks();
-  chooseResult = 1;
+  chooseResult = 2;
   await plugin.uploadClip({ channelId: "123456789012345678" });
   assert.strictEqual(calls.posts.length, 0);
 
@@ -223,7 +223,7 @@ async function main() {
   // Diagnostic mode v2: control ok (author gives self ID), no-footer
   // 50174, spoiler-off clip 500, clip+self succeeds.
   resetMocks();
-  settingsValues.diagnostic = true;
+  chooseResult = 1;
   settingsValues.spoiler = true;
   const controlOk = {
     ok: true, status: 200,
