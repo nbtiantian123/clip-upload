@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.12
+// @version 0.1.13
 // @author Muse 貞德
 // @permissions discord-read discord-write messages native
 "use strict";
@@ -43,7 +43,7 @@
     const prev = recentChannels.find((c) => String(c.id) === id);
     recentChannels = [{ id, at: Date.now(), name: prev && prev.name }]
       .concat(recentChannels.filter((c) => String(c.id) !== id))
-      .slice(0, 8);
+      .slice(0, 12);
     try {
       if (phoenix.storage) phoenix.storage.set("recentChannels", recentChannels);
     } catch (e) { /* persistence is best-effort */ }
@@ -267,17 +267,22 @@
       log("composer ctx has no channelId (keys: " +
         (ctx ? Object.keys(ctx).join(",") : "no ctx") + ")");
     }
+    // Default = the channel the user is currently in: composer ctx if
+    // it carries one, else the most recently noted channel (history
+    // load / typing / send hooks fire in the open channel). It is
+    // still an explicit pick from the list, never a silent upload.
+    const currentId = ctxChannelId || lastChannelId;
     const candidates = [];
-    const manualId = str(settings.manualChannelId).trim();
-    if (/^\d{17,20}$/.test(manualId)) {
-      candidates.push({ id: manualId, label: "手動設定：頻道 " + manualId });
+    if (currentId) {
+      candidates.push({ id: currentId, label: "目前所在：頻道 " + currentId });
     }
-    if (ctxChannelId && ctxChannelId !== manualId) {
-      candidates.push({ id: ctxChannelId, label: "目前頻道 " + ctxChannelId });
+    const manualId = str(settings.manualChannelId).trim();
+    if (/^\d{17,20}$/.test(manualId) && manualId !== currentId) {
+      candidates.push({ id: manualId, label: "手動設定：頻道 " + manualId });
     }
     for (const c of recentChannels) {
       const id = String(c.id);
-      if (id !== ctxChannelId && id !== manualId) {
+      if (id !== currentId && id !== manualId) {
         candidates.push({ id, label: "最近：頻道 " + id });
       }
     }
@@ -288,14 +293,12 @@
     }
     await Promise.all(candidates.map(async (c) => {
       const name = await resolveChannelName(c.id);
-      if (name) c.label = c.label.replace(/頻道 \d+$/, name).replace(/^目前頻道 \d+$/, "目前：" + name);
+      if (name) c.label = c.label.replace(/頻道 \d+$/, name);
       c.name = name;
     }));
     const pick = await phoenix.ui.choose({
       title: "選擇目標頻道",
-      message: ctxChannelId
-        ? "確認 Clip 要送到哪個頻道："
-        : "偵測不到目前頻道，從最近開啟的頻道選一個：",
+      message: "藍色按鈕是目前所在頻道，確認 Clip 要送到哪裡：",
       options: candidates.map((c) => c.label).concat(["取消"]),
     });
     if (pick < 0 || pick >= candidates.length) {
@@ -303,8 +306,8 @@
       return;
     }
     const channelId = candidates[pick].id;
-    const channelSource = candidates[pick].label.indexOf("目前") === 0
-      ? "按鈕偵測" : "手動選擇";
+    const channelSource = candidates[pick].label.indexOf("目前所在") === 0
+      ? (ctxChannelId ? "按鈕偵測" : "最近開啟推定") : "手動選擇";
     const channelName = candidates[pick].name || null;
     noteChannel(channelId, "picker");
     log("target channel " + channelId + " (" + channelSource + ")");
