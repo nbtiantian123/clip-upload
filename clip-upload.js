@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.13
+// @version 0.1.14
 // @author Muse 貞德
 // @permissions discord-read discord-write messages native
 "use strict";
@@ -583,7 +583,7 @@
         { method: "GET", pathPrefix: "/channels/" },
         (res) => {
           try {
-            const m = res && res.path && res.path.match(/^\/channels\/(\d+)\/messages/);
+            const m = res && res.path && res.path.match(/^\/channels\/(\d+)\//);
             if (m) noteChannel(m[1], "history");
           } catch (e) { /* never disturb the client's own traffic */ }
         }
@@ -602,8 +602,8 @@
         (req) => {
           try {
             const m = req && req.path &&
-              req.path.match(/^\/channels\/(\d+)\/(typing|messages)$/);
-            if (m) noteChannel(m[1], m[2]);
+              req.path.match(/^\/channels\/(\d+)\/(typing|messages)(\/|$)/);
+            if (m) noteChannel(m[1], req.path.indexOf("/ack") !== -1 ? "ack" : m[2]);
           } catch (e) { /* observe only */ }
           return undefined;
         }
