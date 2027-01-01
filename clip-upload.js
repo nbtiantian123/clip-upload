@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.17
+// @version 0.1.18
 // @author Muse 貞德
 // @permissions discord-read discord-write messages native
 "use strict";
@@ -392,14 +392,14 @@
     if (totalSize > CLIP_SIZE_LIMIT) {
       lines.push("注意：超過 Clip 的 100 MiB 預設上限，可能被拒絕");
     }
-    lines.push("選「診斷模式」會依序試 footer (1) v6+length+縮圖 (2) v6+length (3) v6，成功就停，會在頻道留下測試訊息。");
+    lines.push("選「診斷模式」會完全仿造真 Clip 的檔名、ID、Application ID 與 footer 上傳一次，會在頻道留下測試訊息。");
     lines.push("目標頻道：" + (channelName ? channelName + "（" + channelId + "）" : channelId) +
       "（" + channelSource + "）");
 
     const choice = await phoenix.ui.choose({
       title: "以 Clip 上傳",
       message: lines.join("\n"),
-      options: ["上傳", "診斷模式（三步對照）", "取消"],
+      options: ["上傳", "診斷模式（仿造真 Clip）", "取消"],
     });
     if (choice !== 0 && choice !== 1) { log("confirm cancelled"); return; }
     const diagnostic = choice === 1;
@@ -539,46 +539,38 @@
       return result;
     }
 
-    // Real footer (2027-01-02 screenshot): {"id":uuid,"version":6,
-    // "applicationName":...,"applicationId":...,"users":[...],
-    // "length":59289.0,"thumbnail":"data:image/jpeg;base64,..."}.
-    // Ours lacked version 6, length, and thumbnail. Test each.
-    const diagAppId = app.id || "401518684763586560"; // League of Legends
-    const fullOpts = Object.assign({}, shortOpts, {
+    // Round 4 (v6/length/thumbnail) still 500. Remaining diffs vs the
+    // real clip: applicationId value (1402418696126992445, not the old
+    // LoL id), filename League_of_Legends_<uuid>.mp4 with the footer
+    // id matching, length as float. Mimic all of it exactly.
+    const diagAppId = "1402418696126992445";
+    const clipUuid = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+      const r = Math.floor(Math.random() * 16);
+      return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+    });
+    const mimicOpts = Object.assign({}, shortOpts, {
+      filename: "League_of_Legends_" + clipUuid + ".mp4",
       title: "League of Legends",
       applicationId: diagAppId,
       participantIds: myId ? [myId] : participants.ids,
     });
-    const baseFooter = {
-      id: "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-        const r = Math.floor(Math.random() * 16);
-        return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
-      }),
+    const footerJson = JSON.stringify({
+      id: clipUuid,
       version: 6,
       applicationName: "League of Legends",
       applicationId: diagAppId,
-      users: fullOpts.participantIds,
-    };
-    const lengthMs = Math.round((picked.durationSecs || 0) * 1000);
-    const variants = [
-      ["1 footer v6+length+thumbnail",
-        Object.assign({}, baseFooter, { length: lengthMs, thumbnail: DIAG_THUMBNAIL })],
-      ["2 footer v6+length",
-        Object.assign({}, baseFooter, { length: lengthMs })],
-      ["3 footer v6",
-        Object.assign({}, baseFooter)],
-    ];
-    for (const [label, footer] of variants) {
-      const footerJson = JSON.stringify(footer);
-      const step = await runAttempt(label,
-        Object.assign({}, fullOpts, {
-          totalSize: picked.size + 20 + footerJson.length,
-        }), appendBytes > 0, footerJson);
-      if (step.ok) {
-        localNote(channelId, report.join("\n"));
-        reportSuccess(step.sent);
-        return;
-      }
+      users: mimicOpts.participantIds,
+      length: (picked.durationSecs || 0) * 1000,
+      thumbnail: DIAG_THUMBNAIL,
+    });
+    const step = await runAttempt("1 完全仿造真 Clip（檔名/ID/Application ID/footer）",
+      Object.assign({}, mimicOpts, {
+        totalSize: picked.size + 20 + footerJson.length,
+      }), appendBytes > 0, footerJson);
+    if (step.ok) {
+      localNote(channelId, report.join("\n"));
+      reportSuccess(step.sent);
+      return;
     }
     localNote(channelId, report.join("\n"));
     toast("診斷完成，結果在頻道的本機訊息");
