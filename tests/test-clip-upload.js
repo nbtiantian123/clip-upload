@@ -229,28 +229,20 @@ async function main() {
   assert.strictEqual(calls.posts[0].body.files[0].filename, "clip.mp4");
   assert.strictEqual(calls.posts[1].body.attachments[0].filename, "clip.mp4");
 
-  // Diagnostic round 3: full field set 500, plus full footer succeeds.
+  // Diagnostic round 4: footer v6+length+thumbnail succeeds.
   resetMocks();
   chooseQueue = [0, 1]; // pick channel, then diagnostic mode
   settingsValues.spoiler = true;
-  const fail500 = { ok: false, status: 500, json: () => null,
-    text: () => "{\"message\":\"500\"}" };
-  messageQueue = [fail500, messageResponse];
+  messageQueue = [messageResponse];
   await plugin.uploadClip({ channelId: "123456789012345678" });
-  assert.strictEqual(calls.posts.length, 4);
-  assert.strictEqual(calls.posts[0].body.files[0].application_id,
-    "401518684763586560");
-  assert.strictEqual(calls.posts[0].body.files[0].title, "League of Legends");
-  assert.strictEqual(calls.posts[0].body.files[0].is_spoiler, false);
+  assert.strictEqual(calls.posts.length, 2);
   const uploads = calls.native.filter((c) => c.name === "upload_clip");
-  assert.strictEqual(uploads[0].payload.footerJson, undefined);
-  const footer = JSON.parse(uploads[1].payload.footerJson);
-  assert.strictEqual(footer.applicationName, "League of Legends");
-  assert.strictEqual(calls.posts[2].body.files[0].file_size,
-    1000 + 20 + uploads[1].payload.footerJson.length);
+  const footer = JSON.parse(uploads[0].payload.footerJson);
+  assert.strictEqual(footer.version, 6);
+  assert.ok(typeof footer.length === "number");
+  assert.ok(footer.thumbnail.startsWith("data:image/jpeg;base64,"));
   const report = calls.locals.map((l) => l.text).join("\n");
-  assert.ok(report.includes("1 Clip 全套欄位（標題+Application ID+自己為參與者）：失敗（訊息 POST HTTP 500）"));
-  assert.ok(report.includes("2 Clip 全套欄位 + 完整 footer metadata：成功"));
+  assert.ok(report.includes("1 footer v6+length+thumbnail：成功"));
 
   // Channel detection fallback: ctx has no channelId, recent channels
   // exist -> user picks from the list, upload goes to the picked channel.
