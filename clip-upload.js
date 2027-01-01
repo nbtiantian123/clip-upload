@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.9
+// @version 0.1.10
 // @author Muse 貞德
 // @permissions discord-write messages native
 "use strict";
@@ -36,8 +36,9 @@
     }
   } catch (e) { /* storage unavailable: memory-only fallback */ }
 
-  function noteChannel(id) {
+  function noteChannel(id, source) {
     if (typeof id !== "string" || !/^\d+$/.test(id)) return;
+    if (id !== lastChannelId) log("noted channel " + id + " via " + (source || "?"));
     lastChannelId = id;
     recentChannels = [{ id, at: Date.now() }]
       .concat(recentChannels.filter((c) => String(c.id) !== id))
@@ -94,6 +95,11 @@
     participants: {
       type: "text", title: "參與者 ID",
       description: "使用者 ID，以空白或逗號分隔，最多 100 個；留空 = 無參與者。選到真 Clip 檔時會自動帶入檔案內的名單（此欄位優先）",
+      default: "",
+    },
+    manualChannelId: {
+      type: "text", title: "目標頻道 ID（手動）",
+      description: "偵測不到頻道時的保底：填頻道 ID（開發者模式右鍵頻道複製），會出現在選擇清單最上方",
       default: "",
     },
     uploadFilename: {
@@ -213,7 +219,7 @@
 
   async function uploadClip(ctx) {
     const ctxChannelId = channelIdFrom(ctx);
-    if (ctxChannelId) noteChannel(ctxChannelId);
+    if (ctxChannelId) noteChannel(ctxChannelId, "composer");
     // Always let the user pick the target from a list: detection is
     // unreliable on desktop, and a remembered channel might not be where
     // they want the clip. Detected channel first, then recent ones.
@@ -222,13 +228,21 @@
         (ctx ? Object.keys(ctx).join(",") : "no ctx") + ")");
     }
     const candidates = [];
-    if (ctxChannelId) candidates.push({ id: ctxChannelId, label: "目前頻道 " + ctxChannelId });
+    const manualId = str(settings.manualChannelId).trim();
+    if (/^\d{17,20}$/.test(manualId)) {
+      candidates.push({ id: manualId, label: "手動設定：頻道 " + manualId });
+    }
+    if (ctxChannelId && ctxChannelId !== manualId) {
+      candidates.push({ id: ctxChannelId, label: "目前頻道 " + ctxChannelId });
+    }
     for (const c of recentChannels) {
       const id = String(c.id);
-      if (id !== ctxChannelId) candidates.push({ id, label: "最近：頻道 " + id });
+      if (id !== ctxChannelId && id !== manualId) {
+        candidates.push({ id, label: "最近：頻道 " + id });
+      }
     }
     if (!candidates.length) {
-      toast("讀不到目前頻道，先切換到要上傳的頻道再按一次");
+      toast("讀不到目前頻道：切換一次頻道、在頻道打幾個字，或在插件設定填目標頻道 ID");
       log("no channel detected and none remembered, abort");
       return;
     }
@@ -244,8 +258,9 @@
       return;
     }
     const channelId = candidates[pick].id;
-    const channelSource = pick === 0 && ctxChannelId ? "按鈕偵測" : "手動選擇";
-    noteChannel(channelId);
+    const channelSource = candidates[pick].label.indexOf("目前頻道") === 0
+      ? "按鈕偵測" : "手動選擇";
+    noteChannel(channelId, "picker");
     log("target channel " + channelId + " (" + channelSource + ")");
     if (!phoenix.native) {
       toast("native 權限還沒接受：重新啟用插件並在警告對話框按接受");
@@ -508,7 +523,7 @@
         (res) => {
           try {
             const m = res && res.path && res.path.match(/^\/channels\/(\d+)\/messages/);
-            if (m) noteChannel(m[1]);
+            if (m) noteChannel(m[1], "history");
           } catch (e) { /* never disturb the client's own traffic */ }
         }
       );
@@ -517,10 +532,30 @@
       logError("onResponse registration failed: " + (e && e.message));
     }
   }
+  // Typing and message sends are strong "this channel is open" signals,
+  // and fire even when history is already cached (no GET to observe).
+  if (typeof phoenix !== "undefined" && phoenix.discord && phoenix.discord.onRequest) {
+    try {
+      phoenix.discord.onRequest(
+        { method: "POST", pathPrefix: "/channels/" },
+        (req) => {
+          try {
+            const m = req && req.path &&
+              req.path.match(/^\/channels\/(\d+)\/(typing|messages)$/);
+            if (m) noteChannel(m[1], m[2]);
+          } catch (e) { /* observe only */ }
+          return undefined;
+        }
+      );
+      log("channel typing/send hook registered");
+    } catch (e) {
+      logError("onRequest registration failed: " + (e && e.message));
+    }
+  }
   if (typeof phoenix !== "undefined" && phoenix.messages && phoenix.messages.onSend) {
     try {
       phoenix.messages.onSend((text, ctx) => {
-        try { noteChannel(channelIdFrom(ctx)); } catch (e) { /* observe only */ }
+        try { noteChannel(channelIdFrom(ctx), "send"); } catch (e) { /* observe only */ }
       });
     } catch (e) {
       logError("onSend registration failed: " + (e && e.message));
