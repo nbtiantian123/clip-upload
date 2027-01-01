@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.1
+// @version 0.1.2
 // @author Muse 貞德
 // @permissions discord-write messages native
 "use strict";
@@ -9,13 +9,14 @@
   // native.load downloads it on first use, verifies the SHA-256, and caches
   // it. A rebuilt DLL needs a new URL and hash here, uploaded before the
   // updated JS is installed.
-  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.0/clip-upload-native.dll";
-  const DLL_SHA256 = "35b0e26d3d508d8c52ab00fb14f2f849778da2c10febcf8d8bbdaf46777004c5";
+  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.2/clip-upload-native.dll";
+  const DLL_SHA256 = "c8ccccb2c7dd028cf53c59ae531ffc963c149c02e25d4a71c885e2b7563a4aef";
 
   // The clip footer the native side appends in flight: "uuid" + the
-  // hardcoded 16-byte UUID + "{}" = 22 bytes. JS only needs the length,
+  // hardcoded 16-byte UUID = 20 bytes (marker + "{}" drew HTTP 500
+  // on-client 2027-01-02). JS only needs the length,
   // to declare the true file_size when requesting the upload slot.
-  const FOOTER_BYTES = 22;
+  const FOOTER_BYTES = 20;
   const CLIP_SIZE_LIMIT = 100 * 1024 * 1024; // clips get a 100 MiB default limit
 
   let nativeLib = null;
