@@ -1,0 +1,28 @@
+[package]
+name = "clip-upload-native"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "clip_upload_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json = "1"
+# PUT the picked file (plus the clip footer) to Discord's presigned
+# upload_url. Same ureq/rustls setup as attachment-replace's native DLL.
+# The DLL never sees the account token: the upload_url is a signed CDN URL
+# handed over by the JS plugin.
+ureq = { version = "2", default-features = false, features = ["tls", "charset"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
