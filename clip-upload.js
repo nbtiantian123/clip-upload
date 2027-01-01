@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.6
+// @version 0.1.7
 // @author Muse 貞德
 // @permissions discord-write messages native
 "use strict";
@@ -75,11 +75,6 @@
       type: "text", title: "上傳檔名",
       description: "留空 = 原檔名。填 clip.mp4 可用短檔名上傳（原始檔案不改名）",
       default: "",
-    },
-    diagnostic: {
-      type: "switch", title: "診斷模式",
-      description: "上傳失敗排查用：依序試一般附件對照組、無 footer Clip（預期 50174）、關劇透 Clip、加自己為參與者的 Clip，成功就停。會在頻道留下測試訊息，建議用私人頻道",
-      default: false,
     },
     spoiler: { type: "switch", title: "劇透（spoiler）", default: false },
     remix: { type: "switch", title: "Remix", default: false },
@@ -278,17 +273,16 @@
     if (totalSize > CLIP_SIZE_LIMIT) {
       lines.push("注意：超過 Clip 的 100 MiB 預設上限，可能被拒絕");
     }
-    if (settings.diagnostic) {
-      lines.push("診斷模式：依序試 (1) 一般附件對照組 (2) 無 footer Clip（預期 50174）(3) 關劇透 Clip (4) 再加上自己為參與者，成功就停。會在頻道留下測試訊息。");
-    }
+    lines.push("選「診斷模式」會依序試 (1) 一般附件對照組 (2) 無 footer Clip（預期 50174）(3) 關劇透 Clip (4) 加自己為參與者，成功就停，會在頻道留下測試訊息。");
     lines.push("將以 Clip 形式送到頻道 " + channelId + "。");
 
     const choice = await phoenix.ui.choose({
       title: "以 Clip 上傳",
       message: lines.join("\n"),
-      options: ["上傳", "取消"],
+      options: ["上傳", "診斷模式（四步對照）", "取消"],
     });
-    if (choice !== 0) { log("confirm cancelled"); return; }
+    if (choice !== 0 && choice !== 1) { log("confirm cancelled"); return; }
+    const diagnostic = choice === 1;
 
     const opts = {
       filename: uploadFilename,
@@ -364,7 +358,7 @@
       toast("Clip 已送出：" + title);
     }
 
-    if (!settings.diagnostic) {
+    if (!diagnostic) {
       const result = await attempt("clip", opts, appendBytes > 0);
       if (!result.ok) {
         localNote(channelId,
