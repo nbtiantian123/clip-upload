@@ -229,46 +229,39 @@ async function main() {
   assert.strictEqual(calls.posts[0].body.files[0].filename, "clip.mp4");
   assert.strictEqual(calls.posts[1].body.attachments[0].filename, "clip.mp4");
 
-  // Diagnostic mode v2: control ok (author gives self ID), no-footer
-  // 50174, spoiler-off clip 500, clip+self succeeds.
+  // Diagnostic round 2: app-id clip 500, full-footer clip 500,
+  // both together succeeds.
   resetMocks();
   chooseQueue = [0, 1]; // pick channel, then diagnostic mode
   settingsValues.spoiler = true;
-  const controlOk = {
-    ok: true, status: 200,
-    json: () => ({ id: "556", author: { id: "333333333333333333" },
-      attachments: [{ id: "778" }] }),
-    text: () => "",
-  };
-  const fail50174 = { ok: false, status: 400, json: () => null,
-    text: () => "{\"message\":\"Not a valid clip\",\"code\":50174}" };
   const fail500 = { ok: false, status: 500, json: () => null,
     text: () => "{\"message\":\"500\"}" };
-  messageQueue = [controlOk, fail50174, fail500, messageResponse];
+  messageQueue = [fail500, fail500, messageResponse];
   await plugin.uploadClip({ channelId: "123456789012345678" });
-  assert.strictEqual(calls.posts.length, 8);
-  // Attempt 1: plain attachment, no clip fields, original size.
-  assert.strictEqual(calls.posts[0].body.files[0].is_clip, undefined);
-  assert.strictEqual(calls.posts[0].body.files[0].file_size, 1000);
-  // Attempt 2: clip fields but no footer appended, original size.
-  assert.strictEqual(calls.posts[2].body.files[0].is_clip, true);
-  assert.strictEqual(calls.posts[2].body.files[0].file_size, 1000);
+  assert.strictEqual(calls.posts.length, 6);
+  // Step 1: clip + League of Legends application id, plain footer.
+  assert.strictEqual(calls.posts[0].body.files[0].application_id,
+    "401518684763586560");
+  assert.strictEqual(calls.posts[0].body.files[0].is_spoiler, false);
   const uploads = calls.native.filter((c) => c.name === "upload_clip");
   assert.deepStrictEqual(uploads.map((u) => u.payload.appendFooter),
-    [false, false, true, true]);
-  // Attempt 3: spoiler forced off despite the setting, short name/title.
-  assert.strictEqual(calls.posts[4].body.files[0].filename, "clip.mp4");
-  assert.strictEqual(calls.posts[4].body.files[0].title, "Clip");
-  assert.strictEqual(calls.posts[4].body.files[0].is_spoiler, false);
-  assert.deepStrictEqual(calls.posts[4].body.files[0].clip_participant_ids, []);
-  // Attempt 4: self (from control author) added as participant.
-  assert.deepStrictEqual(calls.posts[6].body.files[0].clip_participant_ids,
-    ["333333333333333333"]);
+    [true, true, true]);
+  assert.strictEqual(uploads[0].payload.footerJson, undefined);
+  // Step 2: full footer metadata, no application id in payload.
+  const footer = JSON.parse(uploads[1].payload.footerJson);
+  assert.strictEqual(footer.applicationName, "League of Legends");
+  assert.strictEqual(footer.version, 1);
+  assert.strictEqual(calls.posts[2].body.files[0].application_id, undefined);
+  assert.strictEqual(calls.posts[2].body.files[0].file_size,
+    1000 + 20 + uploads[1].payload.footerJson.length);
+  // Step 3: both.
+  assert.strictEqual(calls.posts[4].body.files[0].application_id,
+    "401518684763586560");
+  assert.ok(uploads[2].payload.footerJson);
   const report = calls.locals.map((l) => l.text).join("\n");
-  assert.ok(report.includes("1 一般附件對照組（非 Clip）：成功"));
-  assert.ok(report.includes("2 Clip 無 footer（預期 50174）：失敗（訊息 POST HTTP 400）"));
-  assert.ok(report.includes("3 Clip 關劇透/短檔名/短標題：失敗（訊息 POST HTTP 500）"));
-  assert.ok(report.includes("4 Clip + 自己為參與者：成功"));
+  assert.ok(report.includes("1 Clip + Application ID：失敗（訊息 POST HTTP 500）"));
+  assert.ok(report.includes("2 Clip + 完整 footer metadata：失敗（訊息 POST HTTP 500）"));
+  assert.ok(report.includes("3 Clip + Application ID + 完整 footer：成功"));
 
   // Channel detection fallback: ctx has no channelId, recent channels
   // exist -> user picks from the list, upload goes to the picked channel.
