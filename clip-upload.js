@@ -1,0 +1,366 @@
+// @name clip-upload
+// @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
+// @version 0.1.0
+// @author Muse 貞德
+// @permissions discord-write messages native
+"use strict";
+(() => {
+  // The native library is hosted on the user's GitHub Release; Sunbird
+  // native.load downloads it on first use, verifies the SHA-256, and caches
+  // it. A rebuilt DLL needs a new URL and hash here, uploaded before the
+  // updated JS is installed.
+  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.0/clip-upload-native.dll";
+  const DLL_SHA256 = "35b0e26d3d508d8c52ab00fb14f2f849778da2c10febcf8d8bbdaf46777004c5";
+
+  // The clip footer the native side appends in flight: "uuid" + the
+  // hardcoded 16-byte UUID + "{}" = 22 bytes. JS only needs the length,
+  // to declare the true file_size when requesting the upload slot.
+  const FOOTER_BYTES = 22;
+  const CLIP_SIZE_LIMIT = 100 * 1024 * 1024; // clips get a 100 MiB default limit
+
+  let nativeLib = null;
+  let busy = false;
+
+  function log(msg) {
+    try { phoenix.log.info("clip-upload: " + msg); } catch (e) { /* logger must not kill the flow */ }
+  }
+  function logError(msg) {
+    try { phoenix.log.error("clip-upload: " + msg); } catch (e) { /* see log() */ }
+  }
+  function toast(msg) {
+    try { phoenix.ui.toast(msg); } catch (e) { logError("toast failed: " + (e && e.message)); }
+  }
+  // Long output goes to a local message (only this device sees it), never
+  // through a toast. Chunked at 1500 chars.
+  function localNote(channelId, text) {
+    if (!channelId) return;
+    try {
+      for (let i = 0; i < text.length; i += 1500) {
+        phoenix.messages.addLocal(channelId, text.slice(i, i + 1500), { author: "clip-upload" });
+      }
+    } catch (e) { logError("addLocal failed: " + (e && e.message)); }
+  }
+
+  const settings = phoenix.settings.define({
+    title: {
+      type: "text", title: "Clip 標題",
+      description: "留空 = 用檔名（不含 .mp4）",
+      default: "",
+    },
+    message: {
+      type: "text", title: "訊息文字",
+      description: "和 Clip 一起送出的文字，可留空",
+      default: "",
+    },
+    participants: {
+      type: "text", title: "參與者 ID",
+      description: "使用者 ID，以空白或逗號分隔，最多 100 個；留空 = 無參與者。選到真 Clip 檔時會自動帶入檔案內的名單（此欄位優先）",
+      default: "",
+    },
+    applicationId: {
+      type: "text", title: "Application ID",
+      description: "Clip 所屬遊戲/應用的 ID，可留空。選到真 Clip 檔時會自動帶入（此欄位優先）",
+      default: "",
+    },
+    spoiler: { type: "switch", title: "劇透（spoiler）", default: false },
+    remix: { type: "switch", title: "Remix", default: false },
+  });
+
+  function str(v) { return typeof v === "string" ? v : v == null ? "" : String(v); }
+
+  // ---- pure helpers (unit-tested in tests/) ----
+
+  // Snowflake-shaped id for the upload slot, like the client generates.
+  function slotId(nowMs, rand) {
+    const ms = BigInt(Math.max(0, Math.floor(nowMs) - 1420070400000));
+    const inc = BigInt(Math.floor(rand * 4096) & 0xfff);
+    return String((ms << 22n) | inc);
+  }
+
+  function parseParticipants(text) {
+    const ids = str(text).split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+    const seen = new Set();
+    const out = [];
+    for (const id of ids) {
+      if (!/^\d{17,20}$/.test(id)) return { ok: false, bad: id };
+      if (!seen.has(id)) { seen.add(id); out.push(id); }
+    }
+    if (out.length > 100) return { ok: false, bad: "超過 100 個" };
+    return { ok: true, ids: out };
+  }
+
+  function validApplicationId(text) {
+    const id = str(text).trim();
+    if (!id) return { ok: true, id: null };
+    if (!/^\d{17,20}$/.test(id)) return { ok: false, bad: id };
+    return { ok: true, id };
+  }
+
+  function titleFromFilename(filename) {
+    return str(filename).replace(/\.[^.]+$/, "") || "Untitled Clip";
+  }
+
+  // The clip fields shared by the upload-slot request and the message
+  // POST, following the gist's payload shape field for field.
+  function clipFields(opts) {
+    return {
+      is_clip: true,
+      is_spoiler: !!opts.spoiler,
+      is_remix: !!opts.remix,
+      is_thumbnail: false,
+      clip_created_at: opts.createdAt,
+      clip_participant_ids: opts.participantIds,
+      title: opts.title,
+      application_id: opts.applicationId || null,
+    };
+  }
+
+  function buildSlotBody(opts) {
+    return {
+      content: opts.message,
+      files: [Object.assign({
+        filename: opts.filename,
+        file_size: opts.totalSize,
+        id: opts.slotId,
+      }, clipFields(opts))],
+    };
+  }
+
+  function buildMessageBody(opts) {
+    return {
+      content: opts.message,
+      attachments: [Object.assign({
+        id: "0",
+        filesize: opts.totalSize,
+        filename: opts.filename,
+        uploaded_filename: opts.uploadedFilename,
+      }, clipFields(opts))],
+    };
+  }
+
+  function formatBytes(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / 1024 / 1024).toFixed(1) + " MB";
+  }
+
+  // ---- flow ----
+
+  async function loadNative() {
+    if (nativeLib !== null) return nativeLib;
+    if (!DLL_URL || !DLL_SHA256) {
+      throw new Error("DLL 尚未託管：先把 DLL 上傳到 https 位置並填入插件開頭的 DLL_URL / DLL_SHA256");
+    }
+    log("loading native library");
+    nativeLib = await phoenix.native.load(DLL_URL, DLL_SHA256);
+    log("native library loaded, id=" + nativeLib);
+    return nativeLib;
+  }
+
+  function nativeCall(lib, name, payload) {
+    const reply = phoenix.native.call(lib, name, JSON.stringify(payload || {}));
+    log(name + " reply " + reply);
+    return JSON.parse(reply || "{}");
+  }
+
+  async function uploadClip(ctx) {
+    const channelId = ctx && ctx.channelId;
+    if (!channelId) {
+      toast("讀不到目前頻道，先切換到要上傳的頻道再按一次");
+      log("no channelId in composer context, abort");
+      return;
+    }
+    if (!phoenix.native) {
+      toast("native 權限還沒接受：重新啟用插件並在警告對話框按接受");
+      log("phoenix.native missing (not accepted yet)");
+      return;
+    }
+
+    const lib = await loadNative();
+    const picked = nativeCall(lib, "pick_clip_file", {});
+    if (!picked.ok) {
+      if (picked.cancelled) { log("file pick cancelled"); return; }
+      throw new Error("選檔失敗：" + (picked.error || "unknown"));
+    }
+    log("picked " + picked.filename + " (" + picked.size + " bytes, brand=" +
+      picked.brand + ", codecs=" + (picked.codecs || []).join("/") +
+      ", hasClipFooter=" + picked.hasClipFooter + ")");
+
+    if (!picked.isMp4) {
+      toast("這不是 MP4 檔（檔頭沒有 ftyp），Clip 只接受 MP4");
+      log("not an mp4, abort");
+      return;
+    }
+    if (!/\.mp4$/i.test(picked.filename)) {
+      toast("檔名不是 .mp4，Clip 只接受 MP4");
+      log("filename not .mp4, abort");
+      return;
+    }
+
+    // Settings win; a real clip file's own metadata fills the gaps.
+    const footerMeta = picked.footerMetadata || {};
+    const participantsText = str(settings.participants).trim() ||
+      (Array.isArray(footerMeta.users) ? footerMeta.users.join(" ") : "");
+    const participants = parseParticipants(participantsText);
+    if (!participants.ok) {
+      toast("參與者 ID 格式不對：" + participants.bad);
+      log("bad participant id, abort");
+      return;
+    }
+    const app = validApplicationId(
+      str(settings.applicationId).trim() || str(footerMeta.applicationId));
+    if (!app.ok) {
+      toast("Application ID 格式不對：" + app.bad);
+      log("bad application id, abort");
+      return;
+    }
+    const title = str(settings.title).trim() ||
+      str(footerMeta.applicationName).trim() ||
+      titleFromFilename(picked.filename);
+    const message = str(settings.message);
+    const appendBytes = picked.hasClipFooter ? 0 : FOOTER_BYTES;
+    const totalSize = picked.size + appendBytes;
+    const codecs = picked.codecs || [];
+    const hasAvc = codecs.indexOf("avc1") !== -1;
+
+    const lines = [
+      "檔案：" + picked.filename + "（" + formatBytes(picked.size) +
+        (picked.width ? "，" + picked.width + "×" + picked.height : "") +
+        (picked.durationSecs ? "，" + Math.round(picked.durationSecs) + " 秒" : "") + "）",
+      "編碼：" + (codecs.join(" / ") || "未知") +
+        (hasAvc ? "" : "（非 H.264，Discord 可能回 50174 Not a valid clip；HEVC 等格式建議先用 ffmpeg 重編 H.264 High + AAC + faststart）"),
+      picked.hasClipFooter
+        ? "Clip metadata：檔案已內含，原樣上傳"
+        : "Clip metadata：上傳時附加（原始檔案不會被修改）",
+      "標題：" + title,
+      "參與者：" + participants.ids.length + " 人" +
+        (app.id ? "；Application ID：" + app.id : "") +
+        (settings.spoiler ? "；劇透" : "") + (settings.remix ? "；Remix" : ""),
+    ];
+    if (totalSize > CLIP_SIZE_LIMIT) {
+      lines.push("注意：超過 Clip 的 100 MiB 預設上限，可能被拒絕");
+    }
+    lines.push("將以 Clip 形式送到目前頻道。");
+
+    const choice = await phoenix.ui.choose({
+      title: "以 Clip 上傳",
+      message: lines.join("\n"),
+      options: ["上傳", "取消"],
+    });
+    if (choice !== 0) { log("confirm cancelled"); return; }
+
+    const opts = {
+      filename: picked.filename,
+      totalSize,
+      slotId: slotId(Date.now(), Math.random()),
+      message,
+      title,
+      participantIds: participants.ids,
+      applicationId: app.id,
+      spoiler: !!settings.spoiler,
+      remix: !!settings.remix,
+      createdAt: new Date().toISOString(),
+    };
+
+    log("requesting upload slot, file_size=" + totalSize);
+    const slotRes = await phoenix.discord.post(
+      "/channels/" + channelId + "/attachments", buildSlotBody(opts));
+    if (!slotRes.ok) {
+      const body = await safeText(slotRes);
+      throw new Error("取得上傳位置失敗（HTTP " + slotRes.status + "）" +
+        (body ? "：" + body : ""));
+    }
+    const slotBody = slotRes.json() || {};
+    const slot = (slotBody.attachments || [])[0];
+    if (!slot || !slot.upload_url || !slot.upload_filename) {
+      throw new Error("上傳位置回應格式不符");
+    }
+    log("upload slot id=" + slot.id);
+
+    const uploaded = nativeCall(lib, "upload_clip", {
+      path: picked.path,
+      uploadUrl: slot.upload_url,
+      appendFooter: appendBytes > 0,
+    });
+    if (!uploaded.ok) {
+      throw new Error("上傳檔案失敗：" + (uploaded.error || "unknown"));
+    }
+    log("upload done, HTTP " + uploaded.status + ", bytesSent=" + uploaded.bytesSent);
+
+    const msgRes = await phoenix.discord.post(
+      "/channels/" + channelId + "/messages",
+      buildMessageBody(Object.assign({}, opts, {
+        uploadedFilename: slot.upload_filename,
+      })));
+    if (!msgRes.ok) {
+      const body = await safeText(msgRes);
+      logError("message POST failed HTTP " + msgRes.status + " body=" + body);
+      localNote(channelId,
+        "Clip 上傳失敗（訊息 POST，HTTP " + msgRes.status + "）：\n" + body +
+        "\n檔案已上傳到 Discord 的暫存區但沒有掛上訊息，不會出現在頻道。" +
+        (body.indexOf("50174") !== -1
+          ? "\n50174 Not a valid clip：伺服器不認這個檔是 Clip。先確認編碼是 H.264（avc1）+ AAC，必要時 ffmpeg 重編後再試。"
+          : ""));
+      toast("Clip 上傳失敗（HTTP " + msgRes.status + "），細節在頻道的本機訊息");
+      return;
+    }
+    const sent = msgRes.json() || {};
+    const att = (sent.attachments || [])[0] || {};
+    log("done message=" + sent.id + " attachment=" + att.id +
+      " flags=" + att.flags + " title=" + att.title +
+      " clip_created_at=" + att.clip_created_at +
+      " participants=" + ((att.clip_participants || []).length));
+    localNote(channelId,
+      "Clip 已送出。message=" + sent.id + "，attachment=" + att.id +
+      "，flags=" + att.flags + "（1 = IS_CLIP）" +
+      "，title=" + (att.title || "—") +
+      "，clip_created_at=" + (att.clip_created_at || "—") +
+      "，參與者=" + ((att.clip_participants || []).length) + " 人" +
+      (att.application ? "，application=" + (att.application.name || att.application.id) : ""));
+    toast("Clip 已送出：" + title);
+  }
+
+  async function safeText(res) {
+    try {
+      const t = typeof res.text === "function" ? res.text() : res.text;
+      return str(t).slice(0, 800);
+    } catch (e) {
+      return "";
+    }
+  }
+
+  const CLIP_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">'
+    + '<path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm6 4.5v7l6-3.5-6-3.5z"/>'
+    + '</svg>';
+
+  if (typeof phoenix !== "undefined" && phoenix.ui && phoenix.ui.addComposerButton) {
+    try {
+      phoenix.ui.addComposerButton({
+        icon: CLIP_SVG,
+        label: "以 Clip 上傳 MP4",
+        onPress: (ctx) => {
+          if (busy) { toast("Clip 上傳進行中，等它完成"); return; }
+          busy = true;
+          uploadClip(ctx)
+            .catch((e) => {
+              logError(String((e && e.message) || e));
+              toast("Clip 上傳失敗，看 console 的 clip-upload log");
+            })
+            .then(() => { busy = false; });
+        },
+      });
+      log("loaded");
+    } catch (e) {
+      logError("addComposerButton failed: " + (e && e.message));
+    }
+  }
+
+  // Node mock tests only; undefined in QuickJS.
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+      slotId, parseParticipants, validApplicationId, titleFromFilename,
+      clipFields, buildSlotBody, buildMessageBody, formatBytes,
+      uploadClip, FOOTER_BYTES,
+    };
+  }
+})();
