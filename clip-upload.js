@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.14
+// @version 0.1.15
 // @author Muse 貞德
 // @permissions discord-read discord-write messages native
 "use strict";
@@ -9,8 +9,8 @@
   // native.load downloads it on first use, verifies the SHA-256, and caches
   // it. A rebuilt DLL needs a new URL and hash here, uploaded before the
   // updated JS is installed.
-  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.4/clip-upload-native.dll";
-  const DLL_SHA256 = "c14005c5e5b5a9cffc2e7dca4aa7c449d2e2ca239456722e713e1385f3b3458e";
+  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.5/clip-upload-native.dll";
+  const DLL_SHA256 = "528af66689a6bd98a42d1aafb926d8ffb738d503d697c3c01e20837003363d1c";
 
   // The clip footer the native side appends in flight: "uuid" + the
   // hardcoded 16-byte UUID + "{}" = 22 bytes, exactly what Discord's
@@ -379,6 +379,7 @@
       picked.hasClipFooter
         ? "Clip metadata：檔案已內含，原樣上傳"
         : "Clip metadata：上傳時附加（原始檔案不會被修改）",
+      ...(footerMeta._raw ? ["footer 原文：" + footerMeta._raw] : []),
       "標題：" + title + (uploadFilename !== picked.filename
         ? "；上傳檔名：" + uploadFilename : ""),
       "參與者：" + participants.ids.length + " 人" +
