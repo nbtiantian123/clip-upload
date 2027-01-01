@@ -50,7 +50,10 @@ global.phoenix = {
     choose: async (opts) => { calls.chooses.push(opts); return chooseResult; },
     addComposerButton: () => {},
   },
-  messages: { addLocal: (ch, text) => calls.locals.push({ ch, text }) },
+  messages: {
+    addLocal: (ch, text) => calls.locals.push({ ch, text }),
+    onSend: (fn) => { calls.onSend = fn; },
+  },
   native: {
     load: async () => 1,
     call: (lib, name, payload) => {
@@ -64,6 +67,7 @@ global.phoenix = {
     },
   },
   discord: {
+    onResponse: (filter, fn) => { calls.onResponse = fn; },
     post: async (path, body) => {
       calls.posts.push({ path, body });
       return path.endsWith("/attachments") ? slotResponse : messageResponse;
@@ -193,10 +197,13 @@ async function main() {
   assert.ok(calls.locals[0].text.includes("50174"));
   assert.ok(calls.locals[0].text.includes("H.264"));
 
-  // No channel: early exit.
+  // Composer ctx without channelId (desktop quirk): the channel remembered
+  // from a history load is used instead.
   resetMocks();
+  calls.onResponse({ method: "GET", path: "/channels/987654321098765432/messages?limit=50", status: 200, body: "[]" });
   await plugin.uploadClip({ channelId: null });
-  assert.strictEqual(calls.posts.length, 0);
+  assert.strictEqual(calls.posts[0].path, "/channels/987654321098765432/attachments");
+  assert.ok(calls.chooses[0].message.includes("987654321098765432"));
 
   console.log("all clip-upload mock tests passed");
 }
