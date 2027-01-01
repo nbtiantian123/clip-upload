@@ -1,16 +1,16 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.10
+// @version 0.1.11
 // @author Muse 貞德
-// @permissions discord-write messages native
+// @permissions discord-read discord-write messages native
 "use strict";
 (() => {
   // The native library is hosted on the user's GitHub Release; Sunbird
   // native.load downloads it on first use, verifies the SHA-256, and caches
   // it. A rebuilt DLL needs a new URL and hash here, uploaded before the
   // updated JS is installed.
-  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.3/clip-upload-native.dll";
-  const DLL_SHA256 = "e5755d10f3376f04aea46aa7b54370c42bdfcfd7a2abf28b9d4e934778501d07";
+  const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.4/clip-upload-native.dll";
+  const DLL_SHA256 = "c14005c5e5b5a9cffc2e7dca4aa7c449d2e2ca239456722e713e1385f3b3458e";
 
   // The clip footer the native side appends in flight: "uuid" + the
   // hardcoded 16-byte UUID + "{}" = 22 bytes, exactly what Discord's
@@ -40,7 +40,8 @@
     if (typeof id !== "string" || !/^\d+$/.test(id)) return;
     if (id !== lastChannelId) log("noted channel " + id + " via " + (source || "?"));
     lastChannelId = id;
-    recentChannels = [{ id, at: Date.now() }]
+    const prev = recentChannels.find((c) => String(c.id) === id);
+    recentChannels = [{ id, at: Date.now(), name: prev && prev.name }]
       .concat(recentChannels.filter((c) => String(c.id) !== id))
       .slice(0, 8);
     try {
@@ -54,6 +55,45 @@
     const id = ctx.channelId || ctx.channel_id ||
       (ctx.channel && ctx.channel.id) || null;
     return typeof id === "string" && /^\d+$/.test(id) ? id : null;
+  }
+
+  // Human-readable "Guild #channel" / "私訊：name" for the picker; IDs
+  // alone are useless for telling channels apart. Cached in storage.
+  const guildNames = {};
+  async function resolveChannelName(id) {
+    const cached = recentChannels.find((c) => String(c.id) === id);
+    if (cached && cached.name) return cached.name;
+    try {
+      const res = await phoenix.discord.get("/channels/" + id);
+      if (!res.ok) return null;
+      const ch = res.json() || {};
+      let name = null;
+      if (ch.guild_id) {
+        let guild = guildNames[ch.guild_id];
+        if (!guild) {
+          const g = await phoenix.discord.get("/guilds/" + ch.guild_id);
+          guild = g.ok ? (g.json() || {}).name : null;
+          if (guild) guildNames[ch.guild_id] = guild;
+        }
+        name = (guild ? guild + " " : "") + "#" + (ch.name || id);
+      } else if (Array.isArray(ch.recipients) && ch.recipients.length) {
+        name = "私訊：" + ch.recipients
+          .map((u) => u.global_name || u.username || u.id).join("、");
+      } else if (ch.name) {
+        name = ch.name;
+      }
+      if (name) {
+        const entry = recentChannels.find((c) => String(c.id) === id);
+        if (entry) {
+          entry.name = name;
+          try { phoenix.storage.set("recentChannels", recentChannels); } catch (e) {}
+        }
+      }
+      return name;
+    } catch (e) {
+      log("channel name lookup failed for " + id + ": " + (e && e.message));
+      return null;
+    }
   }
 
   function log(msg) {
@@ -246,6 +286,11 @@
       log("no channel detected and none remembered, abort");
       return;
     }
+    await Promise.all(candidates.map(async (c) => {
+      const name = await resolveChannelName(c.id);
+      if (name) c.label = c.label.replace(/頻道 \d+$/, name).replace(/^目前頻道 \d+$/, "目前：" + name);
+      c.name = name;
+    }));
     const pick = await phoenix.ui.choose({
       title: "選擇目標頻道",
       message: ctxChannelId
@@ -258,8 +303,9 @@
       return;
     }
     const channelId = candidates[pick].id;
-    const channelSource = candidates[pick].label.indexOf("目前頻道") === 0
+    const channelSource = candidates[pick].label.indexOf("目前") === 0
       ? "按鈕偵測" : "手動選擇";
+    const channelName = candidates[pick].name || null;
     noteChannel(channelId, "picker");
     log("target channel " + channelId + " (" + channelSource + ")");
     if (!phoenix.native) {
@@ -339,13 +385,14 @@
     if (totalSize > CLIP_SIZE_LIMIT) {
       lines.push("注意：超過 Clip 的 100 MiB 預設上限，可能被拒絕");
     }
-    lines.push("選「診斷模式」會依序試 (1) 一般附件對照組 (2) 無 footer Clip（預期 50174）(3) 關劇透 Clip (4) 加自己為參與者，成功就停，會在頻道留下測試訊息。");
-    lines.push("目標頻道：" + channelId + "（" + channelSource + "）");
+    lines.push("選「診斷模式」會依序試 (1) Clip + Application ID (2) Clip + 完整 footer metadata (3) 兩者都加，成功就停，會在頻道留下測試訊息。");
+    lines.push("目標頻道：" + (channelName ? channelName + "（" + channelId + "）" : channelId) +
+      "（" + channelSource + "）");
 
     const choice = await phoenix.ui.choose({
       title: "以 Clip 上傳",
       message: lines.join("\n"),
-      options: ["上傳", "診斷模式（四步對照）", "取消"],
+      options: ["上傳", "診斷模式（三步對照）", "取消"],
     });
     if (choice !== 0 && choice !== 1) { log("confirm cancelled"); return; }
     const diagnostic = choice === 1;
@@ -367,7 +414,7 @@
     // One slot + PUT + message attempt. Returns {ok, status, body, sent}
     // instead of throwing on an HTTP failure, so diagnostic mode can run
     // several attempts and report each.
-    async function attempt(label, attemptOpts, appendFooter) {
+    async function attempt(label, attemptOpts, appendFooter, footerJson) {
       const o = Object.assign({}, attemptOpts, {
         nonce: slotId(Date.now(), Math.random()),
         createdAt: new Date().toISOString(),
@@ -389,6 +436,7 @@
         path: picked.path,
         uploadUrl: slot.upload_url,
         appendFooter,
+        footerJson: footerJson || undefined,
       });
       if (!uploaded.ok) {
         return { ok: false, stage: "檔案 PUT", status: 0, body: uploaded.error || "unknown" };
@@ -454,8 +502,8 @@
       if (me && me.id) myId = String(me.id);
     } catch (e) { log("me() failed: " + (e && e.message)); }
 
-    async function runAttempt(label, attemptOpts, appendFooter) {
-      const result = await attempt(label, attemptOpts, appendFooter);
+    async function runAttempt(label, attemptOpts, appendFooter, footerJson) {
+      const result = await attempt(label, attemptOpts, appendFooter, footerJson);
       if (result.ok) {
         const att = (result.sent.attachments || [])[0] || {};
         report.push(label + "：成功（message=" + result.sent.id +
@@ -470,32 +518,38 @@
       return result;
     }
 
-    const control = await runAttempt("1 一般附件對照組（非 Clip）",
-      Object.assign({}, shortOpts, { clip: false, totalSize: picked.size }), false);
-    // No footer: a healthy clip validator answers 50174 here. A 500 means
-    // the server dies before/regardless of footer validation.
-    await runAttempt("2 Clip 無 footer（預期 50174）",
-      Object.assign({}, shortOpts, { totalSize: picked.size }), false);
-    const plain = await runAttempt("3 Clip 關劇透/短檔名/短標題",
-      shortOpts, appendBytes > 0);
-    if (plain.ok) {
-      localNote(channelId, report.join("\n"));
-      reportSuccess(plain.sent);
-      return;
-    }
-    if (myId && participants.ids.indexOf(myId) === -1) {
-      const withSelf = await runAttempt("4 Clip + 自己為參與者",
-        Object.assign({}, shortOpts, {
-          participantIds: participants.ids.concat([myId]),
-        }), appendBytes > 0);
-      if (withSelf.ok) {
-        localNote(channelId, report.join("\n"));
-        reportSuccess(withSelf.sent);
-        return;
-      }
-    } else if (!myId) {
-      report.push("（讀不到自己的 ID，略過第 4 步）");
-    }
+    // Round 1 proved: pipeline fine, no-footer -> 50174 (validator
+    // alive), footer + clip fields -> 500 even without spoiler, with
+    // short names, and with self as participant. Remaining variables:
+    // application_id absent, and footer metadata "{}" missing the
+    // fields a real clip carries (updateClipMetadata may fill them).
+    const diagAppId = app.id || "401518684763586560"; // League of Legends
+    const footerJson = JSON.stringify({
+      id: "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+        const r = Math.floor(Math.random() * 16);
+        return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+      }),
+      applicationId: diagAppId,
+      applicationName: "League of Legends",
+      users: myId ? [myId] : participants.ids,
+      version: 1,
+    });
+    const footerTotal = picked.size + 20 + footerJson.length;
+    const step1 = await runAttempt("1 Clip + Application ID",
+      Object.assign({}, shortOpts, { applicationId: diagAppId }),
+      appendBytes > 0);
+    if (!step1.ok) {
+      const step2 = await runAttempt("2 Clip + 完整 footer metadata",
+        Object.assign({}, shortOpts, { totalSize: footerTotal }),
+        appendBytes > 0, footerJson);
+      if (!step2.ok) {
+        const step3 = await runAttempt("3 Clip + Application ID + 完整 footer",
+          Object.assign({}, shortOpts, {
+            applicationId: diagAppId, totalSize: footerTotal,
+          }), appendBytes > 0, footerJson);
+        if (step3.ok) { localNote(channelId, report.join("\n")); reportSuccess(step3.sent); return; }
+      } else { localNote(channelId, report.join("\n")); reportSuccess(step2.sent); return; }
+    } else { localNote(channelId, report.join("\n")); reportSuccess(step1.sent); return; }
     localNote(channelId, report.join("\n"));
     toast("診斷完成，結果在頻道的本機訊息");
   }
