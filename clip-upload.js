@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.19
+// @version 1.0.0
 // @author Muse 貞德
 // @permissions discord-read discord-write messages native
 "use strict";
@@ -18,9 +18,6 @@
   // to declare the true file_size when requesting the upload slot.
   const FOOTER_BYTES = 26; // uuid box: size+"uuid"+16B UUID+"{}"
   const CLIP_SIZE_LIMIT = 100 * 1024 * 1024; // clips get a 100 MiB default limit
-  // A real clip's footer carries a JPEG thumbnail data URI; diagnostic
-  // round 4 tests whether the server requires it. 320x180 test frame.
-  const DIAG_THUMBNAIL = "data:image/jpeg;base64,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";
 
   let nativeLib = null;
   let busy = false;
@@ -382,7 +379,6 @@
       picked.hasClipFooter
         ? "Clip metadata：檔案已內含，原樣上傳"
         : "Clip metadata：上傳時附加（原始檔案不會被修改）",
-      ...(footerMeta._raw ? ["footer 原文：" + footerMeta._raw] : []),
       "標題：" + title + (uploadFilename !== picked.filename
         ? "；上傳檔名：" + uploadFilename : ""),
       "參與者：" + participants.ids.length + " 人" +
@@ -392,24 +388,15 @@
     if (totalSize > CLIP_SIZE_LIMIT) {
       lines.push("注意：超過 Clip 的 100 MiB 預設上限，可能被拒絕");
     }
-    lines.push("選「診斷模式」會完全仿造真 Clip 的檔名、ID、Application ID 與 footer 上傳一次，會在頻道留下測試訊息。");
     lines.push("目標頻道：" + (channelName ? channelName + "（" + channelId + "）" : channelId) +
       "（" + channelSource + "）");
 
     const choice = await phoenix.ui.choose({
       title: "以 Clip 上傳",
       message: lines.join("\n"),
-      options: ["上傳", "診斷模式（仿造真 Clip）", "取消"],
+      options: ["上傳", "取消"],
     });
-    if (choice !== 0 && choice !== 1) { log("confirm cancelled"); return; }
-    const diagnostic = choice === 1;
-    if (diagnostic && picked.hasClipFooter) {
-      // Diagnostic variants only apply to files without a footer; a
-      // stamped/real clip uploads as-is and proves nothing.
-      toast("診斷要用沒有內含 footer 的檔案（例如 clip-test-720p.mp4）");
-      log("diagnostic on already-stamped file, abort");
-      return;
-    }
+    if (choice !== 0) { log("confirm cancelled"); return; }
 
     const opts = {
       filename: uploadFilename,
@@ -426,9 +413,8 @@
     };
 
     // One slot + PUT + message attempt. Returns {ok, status, body, sent}
-    // instead of throwing on an HTTP failure, so diagnostic mode can run
-    // several attempts and report each.
-    async function attempt(label, attemptOpts, appendFooter, footerJson) {
+    // instead of throwing on an HTTP failure.
+    async function attempt(label, attemptOpts, appendFooter) {
       const o = Object.assign({}, attemptOpts, {
         nonce: slotId(Date.now(), Math.random()),
         createdAt: new Date().toISOString(),
@@ -450,7 +436,6 @@
         path: picked.path,
         uploadUrl: slot.upload_url,
         appendFooter,
-        footerJson: footerJson || undefined,
       });
       if (!uploaded.ok) {
         return { ok: false, stage: "檔案 PUT", status: 0, body: uploaded.error || "unknown" };
@@ -486,94 +471,18 @@
       toast("Clip 已送出：" + title);
     }
 
-    if (!diagnostic) {
-      const result = await attempt("clip", opts, appendBytes > 0);
-      if (!result.ok) {
-        localNote(channelId,
-          "Clip 上傳失敗（" + result.stage + "，HTTP " + result.status + "）：\n" + result.body +
-          "\n檔案已上傳到 Discord 的暫存區但沒有掛上訊息，不會出現在頻道。" +
-          (result.body.indexOf("50174") !== -1
-            ? "\n50174 Not a valid clip：伺服器不認這個檔是 Clip。先確認編碼是 H.264（avc1）+ AAC，必要時 ffmpeg 重編後再試。"
-            : ""));
-        toast("Clip 上傳失敗（HTTP " + result.status + "），細節在頻道的本機訊息");
-        return;
-      }
-      reportSuccess(result.sent);
+    const result = await attempt("clip", opts, appendBytes > 0);
+    if (!result.ok) {
+      localNote(channelId,
+        "Clip 上傳失敗（" + result.stage + "，HTTP " + result.status + "）：\n" + result.body +
+        "\n檔案已上傳到 Discord 的暫存區但沒有掛上訊息，不會出現在頻道。" +
+        (result.body.indexOf("50174") !== -1
+          ? "\n50174 Not a valid clip：伺服器不認這個檔是 Clip。先確認編碼是 H.264（avc1）+ AAC，必要時 ffmpeg 重編後再試。"
+          : ""));
+      toast("Clip 上傳失敗（HTTP " + result.status + "），細節在頻道的本機訊息");
       return;
     }
-
-    // Diagnostic mode: isolate which variable the server rejects.
-    // Self ID comes from the control message's author (me() returned null
-    // on-client), so step 4 needs no extra permission.
-    const shortOpts = Object.assign({}, opts, {
-      filename: "clip.mp4", title: "Clip", spoiler: false, remix: false,
-    });
-    const report = ["診斷模式結果（檔案 " + picked.filename + "，" +
-      formatBytes(picked.size) + "，" + (codecs.join("/") || "未知編碼") + "）："];
-    let myId = null;
-    try {
-      const me = phoenix.discord.me ? await phoenix.discord.me() : null;
-      if (me && me.id) myId = String(me.id);
-    } catch (e) { log("me() failed: " + (e && e.message)); }
-    if (!myId) {
-      try {
-        const res = await phoenix.discord.get("/users/@me");
-        if (res.ok && res.json() && res.json().id) myId = String(res.json().id);
-      } catch (e) { log("users/@me failed: " + (e && e.message)); }
-    }
-    log("diagnostic myId=" + (myId || "(unknown)"));
-
-    async function runAttempt(label, attemptOpts, appendFooter, footerJson) {
-      const result = await attempt(label, attemptOpts, appendFooter, footerJson);
-      if (result.ok) {
-        const att = (result.sent.attachments || [])[0] || {};
-        report.push(label + "：成功（message=" + result.sent.id +
-          "，flags=" + att.flags + "）");
-        if (!myId && result.sent.author && result.sent.author.id) {
-          myId = String(result.sent.author.id);
-        }
-      } else {
-        report.push(label + "：失敗（" + result.stage + " HTTP " + result.status +
-          "）" + result.body);
-      }
-      return result;
-    }
-
-    // Round 4 (v6/length/thumbnail) still 500. Remaining diffs vs the
-    // real clip: applicationId value (1402418696126992445, not the old
-    // LoL id), filename League_of_Legends_<uuid>.mp4 with the footer
-    // id matching, length as float. Mimic all of it exactly.
-    const diagAppId = "1402418696126992445";
-    const clipUuid = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-      const r = Math.floor(Math.random() * 16);
-      return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
-    });
-    const mimicOpts = Object.assign({}, shortOpts, {
-      filename: "League_of_Legends_" + clipUuid + ".mp4",
-      title: "League of Legends",
-      applicationId: diagAppId,
-      participantIds: myId ? [myId] : participants.ids,
-    });
-    const footerJson = JSON.stringify({
-      id: clipUuid,
-      version: 6,
-      applicationName: "League of Legends",
-      applicationId: diagAppId,
-      users: mimicOpts.participantIds,
-      length: (picked.durationSecs || 0) * 1000,
-      thumbnail: DIAG_THUMBNAIL,
-    });
-    const step = await runAttempt("1 完全仿造真 Clip（檔名/ID/Application ID/footer）",
-      Object.assign({}, mimicOpts, {
-        totalSize: picked.size + 24 + footerJson.length,
-      }), appendBytes > 0, footerJson);
-    if (step.ok) {
-      localNote(channelId, report.join("\n"));
-      reportSuccess(step.sent);
-      return;
-    }
-    localNote(channelId, report.join("\n"));
-    toast("診斷完成，結果在頻道的本機訊息");
+    reportSuccess(result.sent);
   }
 
   async function safeText(res) {
