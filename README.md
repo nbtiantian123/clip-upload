@@ -1,4 +1,4 @@
-# clip-upload（Sunbird 插件 0.1.7，探針版）
+# clip-upload（Sunbird 插件 0.1.8，探針版）
 
 把本機 MP4 以 Discord **Clip** 的形式上傳到目前頻道：訊息框旁的
 composer button → 選 MP4 → 確認對話框（檔名、大小、編碼、標題、參與者）
@@ -121,6 +121,12 @@ hash；Sunbird 第一次使用時下載、驗證並快取，你只需要安裝 J
 
 ## 版本紀錄
 
+- 0.1.8：頻道偵測加強——最近開啟的頻道持久保存（重載/重啟
+  不遺失）、偵測不到時跳出最近頻道清單讓使用者選、確認對話框
+  顯示目標頻道與來源。DLL 不變，只需更新 JS。
+  Sturdier channel detection: recent channels persist across
+  reloads, a picker appears when detection fails, and the confirm
+  dialog shows the target channel and its source. DLL unchanged.
 - 0.1.7：診斷模式改為確認對話框的選項按鈕（移除設定開關，
   不用再 Reload 才生效）。DLL 不變，只需更新 JS。
   Diagnostic mode is now a choice in the confirm dialog instead of a
