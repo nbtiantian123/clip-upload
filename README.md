@@ -1,4 +1,4 @@
-# clip-upload（Sunbird 插件 0.1.5，探針版）
+# clip-upload（Sunbird 插件 0.1.6，探針版）
 
 把本機 MP4 以 Discord **Clip** 的形式上傳到目前頻道：訊息框旁的
 composer button → 選 MP4 → 確認對話框（檔名、大小、編碼、標題、參與者）
@@ -121,6 +121,13 @@ hash；Sunbird 第一次使用時下載、驗證並快取，你只需要安裝 J
 
 ## 版本紀錄
 
+- 0.1.6：診斷模式擴充為四步（對照組、無 footer 預期 50174、
+  關劇透 Clip、加自己為參與者；自己的 ID 從對照組訊息作者取得）。
+  DLL 不變，只需更新 JS。
+  Diagnostic mode now runs four steps: control, no-footer clip
+  (expect 50174), spoiler-off clip, clip with yourself as
+  participant (self ID from the control message author). DLL
+  unchanged; update the JS only.
 - 0.1.5：新增上傳檔名設定與診斷模式（一般附件對照組、短檔名/
   短標題 Clip、加自己為參與者，依序試、成功就停，結果彙整成一則
   本機訊息）。DLL 不變，只需更新 JS。
