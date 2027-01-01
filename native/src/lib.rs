@@ -357,6 +357,20 @@ fn read_footer_metadata(
     let parsed: serde_json::Value = serde_json::from_slice(&buf).ok()?;
     let obj = parsed.as_object()?;
     let mut summary = serde_json::Map::new();
+    // Diagnostic: every key present, plus the raw JSON (truncated), so a
+    // real clip's footer can be compared field by field with ours.
+    summary.insert(
+        "_keys".to_string(),
+        serde_json::Value::Array(
+            obj.keys().map(|k| serde_json::Value::String(k.clone())).collect(),
+        ),
+    );
+    summary.insert(
+        "_raw".to_string(),
+        serde_json::Value::String(
+            String::from_utf8_lossy(&buf).chars().take(1500).collect(),
+        ),
+    );
     for key in ["id", "applicationId", "applicationName", "version"] {
         if let Some(v) = obj.get(key) {
             summary.insert(key.to_string(), v.clone());
