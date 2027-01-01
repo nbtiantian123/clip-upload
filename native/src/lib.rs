@@ -11,16 +11,13 @@
 //! native client) has no webpack `updateClipMetadata` to call. It turns out
 //! that call only appends a marker to the MP4: the ASCII text `uuid`, the
 //! hardcoded 16-byte UUID a1c85299-3346-4db8-88f0-83f57a75a5ef, then the
-//! metadata JSON. Discord's server checks for that marker when an
-//! attachment is sent with `is_clip: true`; without it the message POST
-//! fails with code 50174 "Not a valid clip". Appending marker + "{}" (the
-//! gist's metadata) got HTTP 500 from the message POST on-client
-//! 2027-01-02, so we append the 20-byte marker only, matching the
-//! Userdoccers pseudocode for a valid clip.
+//! metadata JSON (the gist passes "{}"). Discord's server checks for that
+//! marker when an attachment is sent with `is_clip: true`; without it the
+//! message POST fails with code 50174 "Not a valid clip".
 //!
 //! So this DLL never modifies the user's file. `upload_clip` streams the
-//! file to Discord's presigned upload_url and appends the 20 marker bytes
-//! in flight, unless the file already carries the
+//! file to Discord's presigned upload_url and appends the 22 footer bytes
+//! (`uuid` + UUID + `{}`) in flight, unless the file already carries the
 //! marker (a real Discord clip), in which case it uploads as-is.
 //!
 //! The DLL never sees the account token; JS owns every authenticated
@@ -140,10 +137,14 @@ const CLIP_MARKER: [u8; 20] = [
     0x88, 0xF0, 0x83, 0xF5, 0x7A, 0x75, 0xA5, 0xEF,
 ];
 
-/// The footer appended in flight: the 20-byte marker only, no metadata
-/// JSON (marker + "{}" drew HTTP 500 on-client; see crate docs).
-fn clip_footer() -> [u8; 20] {
-    CLIP_MARKER
+/// What updateClipMetadata(path, "{}") appends: marker + "{}". 22 bytes,
+/// appended in flight.
+fn clip_footer() -> [u8; 22] {
+    let mut out = [0u8; 22];
+    out[..20].copy_from_slice(&CLIP_MARKER);
+    out[20] = b'{';
+    out[21] = b'}';
+    out
 }
 
 fn pick_clip_file_impl() -> serde_json::Value {
@@ -602,7 +603,7 @@ fn upload_clip_impl(req: &serde_json::Value) -> serde_json::Value {
         .build();
     let result = agent
         .put(url)
-        .set("Content-Type", "application/octet-stream")
+        .set("Content-Type", "video/mp4")
         .set("Content-Length", &total.to_string())
         .send(reader);
     match result {
@@ -630,9 +631,10 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn footer_is_marker_only() {
+    fn footer_is_marker_plus_empty_json() {
         let footer = clip_footer();
-        assert_eq!(footer.len(), 20);
+        assert_eq!(footer.len(), 22);
+        assert_eq!(&footer[20..], b"{}");
         assert_eq!(&footer[..4], b"uuid");
         assert_eq!(
             &footer[4..20],
@@ -711,7 +713,7 @@ mod tests {
         assert_eq!(out["width"], 1920);
         assert_eq!(out["height"], 1080);
         assert_eq!(out["hasClipFooter"], false);
-        assert_eq!(out["appendBytes"], 20);
+        assert_eq!(out["appendBytes"], 22);
         assert_eq!(out["size"], bytes.len());
     }
 
@@ -767,7 +769,7 @@ mod tests {
         upload_reader(std::fs::File::open(&path).unwrap(), true)
             .read_to_end(&mut sent)
             .unwrap();
-        assert_eq!(sent.len(), original.len() + 20);
+        assert_eq!(sent.len(), original.len() + 22);
         assert_eq!(&sent[..original.len()], &original[..]);
         assert_eq!(&sent[original.len()..], &clip_footer()[..]);
         // The file on disk is untouched.
