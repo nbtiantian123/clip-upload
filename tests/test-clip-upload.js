@@ -15,6 +15,8 @@ let slotResponse = null;
 let messageResponse = null;
 let chooseResult = 0;
 let messageQueue = [];
+let chooseQueue = [];
+const storageData = {};
 const settingsValues = { title: "", message: "", participants: "", applicationId: "", uploadFilename: "", diagnostic: false, spoiler: false, remix: false };
 
 function resetMocks() {
@@ -41,15 +43,21 @@ function resetMocks() {
   };
   chooseResult = 0;
   messageQueue = [];
+  chooseQueue = [];
   Object.assign(settingsValues, { title: "", message: "", participants: "", applicationId: "", uploadFilename: "", diagnostic: false, spoiler: false, remix: false });
 }
 
 global.phoenix = {
   log: { info() {}, error() {} },
   settings: { define: () => settingsValues },
+  storage: {
+    get: (k) => storageData[k],
+    set: (k, v) => { storageData[k] = v; },
+    delete: (k) => { delete storageData[k]; },
+  },
   ui: {
     toast: (m) => calls.toasts.push(m),
-    choose: async (opts) => { calls.chooses.push(opts); return chooseResult; },
+    choose: async (opts) => { calls.chooses.push(opts); return chooseQueue.length ? chooseQueue.shift() : chooseResult; },
     addComposerButton: () => {},
   },
   messages: {
@@ -209,9 +217,10 @@ async function main() {
   // from a history load is used instead.
   resetMocks();
   calls.onResponse({ method: "GET", path: "/channels/987654321098765432/messages?limit=50", status: 200, body: "[]" });
+  chooseQueue = [0, 0]; // pick newest recent channel, then confirm
   await plugin.uploadClip({ channelId: null });
   assert.strictEqual(calls.posts[0].path, "/channels/987654321098765432/attachments");
-  assert.ok(calls.chooses[0].message.includes("987654321098765432"));
+  assert.ok(calls.chooses[1].message.includes("987654321098765432"));
 
   // Upload filename override: slot/message use clip.mp4, title from settings.
   resetMocks();
@@ -260,6 +269,24 @@ async function main() {
   assert.ok(report.includes("2 Clip 無 footer（預期 50174）：失敗（訊息 POST HTTP 400）"));
   assert.ok(report.includes("3 Clip 關劇透/短檔名/短標題：失敗（訊息 POST HTTP 500）"));
   assert.ok(report.includes("4 Clip + 自己為參與者：成功"));
+
+  // Channel detection fallback: ctx has no channelId, recent channels
+  // exist -> user picks from the list, upload goes to the picked channel.
+  resetMocks();
+  storageData.recentChannels = [
+    { id: "111111111111111111", at: 2 },
+    { id: "222222222222222222", at: 1 },
+  ];
+  // Reload plugin so it reads persisted recent channels.
+  delete require.cache[tmpPlugin];
+  const plugin2 = require(tmpPlugin);
+  chooseQueue = [1, 0]; // pick second channel, then confirm upload
+  await plugin2.uploadClip({});
+  assert.strictEqual(calls.chooses[0].title, "選擇目標頻道");
+  assert.strictEqual(calls.posts[0].path,
+    "/channels/222222222222222222/attachments");
+  assert.strictEqual(storageData.recentChannels[0].id, "222222222222222222");
+  delete storageData.recentChannels;
 
   console.log("all clip-upload mock tests passed");
 }
