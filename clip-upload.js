@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.4
+// @version 0.1.5
 // @author Muse 貞德
 // @permissions discord-write messages native
 "use strict";
@@ -71,6 +71,16 @@
       description: "使用者 ID，以空白或逗號分隔，最多 100 個；留空 = 無參與者。選到真 Clip 檔時會自動帶入檔案內的名單（此欄位優先）",
       default: "",
     },
+    uploadFilename: {
+      type: "text", title: "上傳檔名",
+      description: "留空 = 原檔名。填 clip.mp4 可用短檔名上傳（原始檔案不改名）",
+      default: "",
+    },
+    diagnostic: {
+      type: "switch", title: "診斷模式",
+      description: "上傳失敗排查用：依序試一般附件對照組、短檔名/短標題 Clip、加上自己為參與者的 Clip，成功就停。會在頻道留下測試訊息，建議用私人頻道",
+      default: false,
+    },
     spoiler: { type: "switch", title: "劇透（spoiler）", default: false },
     remix: { type: "switch", title: "Remix", default: false },
   });
@@ -134,7 +144,7 @@
         filename: opts.filename,
         file_size: opts.totalSize,
         id: "0",
-      }, clipFields(opts), {
+      }, opts.clip === false ? {} : clipFields(opts), {
         original_content_type: "video/mp4",
       })],
     };
@@ -152,7 +162,7 @@
         filesize: opts.totalSize,
         filename: opts.filename,
         uploaded_filename: opts.uploadedFilename,
-      }, clipFields(opts))],
+      }, opts.clip === false ? {} : clipFields(opts))],
     };
   }
 
@@ -239,6 +249,12 @@
       str(footerMeta.applicationName).trim() ||
       titleFromFilename(picked.filename);
     const message = str(settings.message);
+    const uploadFilename = str(settings.uploadFilename).trim() || picked.filename;
+    if (!/\.mp4$/i.test(uploadFilename)) {
+      toast("上傳檔名不是 .mp4");
+      log("upload filename not .mp4, abort");
+      return;
+    }
     const appendBytes = picked.hasClipFooter ? 0 : FOOTER_BYTES;
     const totalSize = picked.size + appendBytes;
     const codecs = picked.codecs || [];
@@ -253,13 +269,17 @@
       picked.hasClipFooter
         ? "Clip metadata：檔案已內含，原樣上傳"
         : "Clip metadata：上傳時附加（原始檔案不會被修改）",
-      "標題：" + title,
+      "標題：" + title + (uploadFilename !== picked.filename
+        ? "；上傳檔名：" + uploadFilename : ""),
       "參與者：" + participants.ids.length + " 人" +
         (app.id ? "；Application ID：" + app.id : "") +
         (settings.spoiler ? "；劇透" : "") + (settings.remix ? "；Remix" : ""),
     ];
     if (totalSize > CLIP_SIZE_LIMIT) {
       lines.push("注意：超過 Clip 的 100 MiB 預設上限，可能被拒絕");
+    }
+    if (settings.diagnostic) {
+      lines.push("診斷模式：依序試 (1) 一般附件對照組 (2) 短檔名 clip.mp4 + 短標題 Clip (3) 再加上自己為參與者，成功就停。會在頻道留下測試訊息。");
     }
     lines.push("將以 Clip 形式送到頻道 " + channelId + "。");
 
@@ -271,7 +291,7 @@
     if (choice !== 0) { log("confirm cancelled"); return; }
 
     const opts = {
-      filename: picked.filename,
+      filename: uploadFilename,
       totalSize,
       nonce: slotId(Date.now(), Math.random()),
       channelId,
@@ -284,62 +304,120 @@
       createdAt: new Date().toISOString(),
     };
 
-    log("requesting upload slot, file_size=" + totalSize);
-    const slotRes = await phoenix.discord.post(
-      "/channels/" + channelId + "/attachments", buildSlotBody(opts));
-    if (!slotRes.ok) {
-      const body = await safeText(slotRes);
-      throw new Error("取得上傳位置失敗（HTTP " + slotRes.status + "）" +
-        (body ? "：" + body : ""));
+    // One slot + PUT + message attempt. Returns {ok, status, body, sent}
+    // instead of throwing on an HTTP failure, so diagnostic mode can run
+    // several attempts and report each.
+    async function attempt(label, attemptOpts, appendFooter) {
+      const o = Object.assign({}, attemptOpts, {
+        nonce: slotId(Date.now(), Math.random()),
+        createdAt: new Date().toISOString(),
+      });
+      log("attempt " + label + ": requesting upload slot, file_size=" + o.totalSize +
+        " filename=" + o.filename + " clip=" + (o.clip !== false) +
+        " participants=" + o.participantIds.length +
+        " applicationId=" + (o.applicationId || "(none)"));
+      const slotRes = await phoenix.discord.post(
+        "/channels/" + channelId + "/attachments", buildSlotBody(o));
+      if (!slotRes.ok) {
+        return { ok: false, stage: "上傳槽", status: slotRes.status, body: await safeText(slotRes) };
+      }
+      const slot = ((slotRes.json() || {}).attachments || [])[0];
+      if (!slot || !slot.upload_url || !slot.upload_filename) {
+        return { ok: false, stage: "上傳槽", status: slotRes.status, body: "回應格式不符" };
+      }
+      const uploaded = nativeCall(lib, "upload_clip", {
+        path: picked.path,
+        uploadUrl: slot.upload_url,
+        appendFooter,
+      });
+      if (!uploaded.ok) {
+        return { ok: false, stage: "檔案 PUT", status: 0, body: uploaded.error || "unknown" };
+      }
+      log("attempt " + label + ": upload done, HTTP " + uploaded.status +
+        ", bytesSent=" + uploaded.bytesSent);
+      const msgRes = await phoenix.discord.post(
+        "/channels/" + channelId + "/messages",
+        buildMessageBody(Object.assign({}, o, {
+          uploadedFilename: slot.upload_filename,
+        })));
+      if (!msgRes.ok) {
+        const body = await safeText(msgRes);
+        logError("attempt " + label + ": message POST failed HTTP " + msgRes.status + " body=" + body);
+        return { ok: false, stage: "訊息 POST", status: msgRes.status, body };
+      }
+      return { ok: true, status: msgRes.status, sent: msgRes.json() || {} };
     }
-    const slotBody = slotRes.json() || {};
-    const slot = (slotBody.attachments || [])[0];
-    if (!slot || !slot.upload_url || !slot.upload_filename) {
-      throw new Error("上傳位置回應格式不符");
-    }
-    log("upload slot id=" + slot.id);
 
-    const uploaded = nativeCall(lib, "upload_clip", {
-      path: picked.path,
-      uploadUrl: slot.upload_url,
-      appendFooter: appendBytes > 0,
-    });
-    if (!uploaded.ok) {
-      throw new Error("上傳檔案失敗：" + (uploaded.error || "unknown"));
-    }
-    log("upload done, HTTP " + uploaded.status + ", bytesSent=" + uploaded.bytesSent);
-
-    const msgRes = await phoenix.discord.post(
-      "/channels/" + channelId + "/messages",
-      buildMessageBody(Object.assign({}, opts, {
-        uploadedFilename: slot.upload_filename,
-      })));
-    if (!msgRes.ok) {
-      const body = await safeText(msgRes);
-      logError("message POST failed HTTP " + msgRes.status + " body=" + body);
+    function reportSuccess(sent) {
+      const att = (sent.attachments || [])[0] || {};
+      log("done message=" + sent.id + " attachment=" + att.id +
+        " flags=" + att.flags + " title=" + att.title +
+        " clip_created_at=" + att.clip_created_at +
+        " participants=" + ((att.clip_participants || []).length));
       localNote(channelId,
-        "Clip 上傳失敗（訊息 POST，HTTP " + msgRes.status + "）：\n" + body +
-        "\n檔案已上傳到 Discord 的暫存區但沒有掛上訊息，不會出現在頻道。" +
-        (body.indexOf("50174") !== -1
-          ? "\n50174 Not a valid clip：伺服器不認這個檔是 Clip。先確認編碼是 H.264（avc1）+ AAC，必要時 ffmpeg 重編後再試。"
-          : ""));
-      toast("Clip 上傳失敗（HTTP " + msgRes.status + "），細節在頻道的本機訊息");
+        "Clip 已送出。message=" + sent.id + "，attachment=" + att.id +
+        "，flags=" + att.flags + "（1 = IS_CLIP）" +
+        "，title=" + (att.title || "—") +
+        "，clip_created_at=" + (att.clip_created_at || "—") +
+        "，參與者=" + ((att.clip_participants || []).length) + " 人" +
+        (att.application ? "，application=" + (att.application.name || att.application.id) : ""));
+      toast("Clip 已送出：" + title);
+    }
+
+    if (!settings.diagnostic) {
+      const result = await attempt("clip", opts, appendBytes > 0);
+      if (!result.ok) {
+        localNote(channelId,
+          "Clip 上傳失敗（" + result.stage + "，HTTP " + result.status + "）：\n" + result.body +
+          "\n檔案已上傳到 Discord 的暫存區但沒有掛上訊息，不會出現在頻道。" +
+          (result.body.indexOf("50174") !== -1
+            ? "\n50174 Not a valid clip：伺服器不認這個檔是 Clip。先確認編碼是 H.264（avc1）+ AAC，必要時 ffmpeg 重編後再試。"
+            : ""));
+        toast("Clip 上傳失敗（HTTP " + result.status + "），細節在頻道的本機訊息");
+        return;
+      }
+      reportSuccess(result.sent);
       return;
     }
-    const sent = msgRes.json() || {};
-    const att = (sent.attachments || [])[0] || {};
-    log("done message=" + sent.id + " attachment=" + att.id +
-      " flags=" + att.flags + " title=" + att.title +
-      " clip_created_at=" + att.clip_created_at +
-      " participants=" + ((att.clip_participants || []).length));
-    localNote(channelId,
-      "Clip 已送出。message=" + sent.id + "，attachment=" + att.id +
-      "，flags=" + att.flags + "（1 = IS_CLIP）" +
-      "，title=" + (att.title || "—") +
-      "，clip_created_at=" + (att.clip_created_at || "—") +
-      "，參與者=" + ((att.clip_participants || []).length) + " 人" +
-      (att.application ? "，application=" + (att.application.name || att.application.id) : ""));
-    toast("Clip 已送出：" + title);
+
+    // Diagnostic mode: isolate which variable the server rejects.
+    let myId = null;
+    try {
+      const me = phoenix.discord.me ? await phoenix.discord.me() : null;
+      if (me && me.id) myId = String(me.id);
+    } catch (e) { log("me() failed: " + (e && e.message)); }
+    const shortOpts = Object.assign({}, opts, { filename: "clip.mp4", title: "Clip" });
+    const attempts = [
+      ["1 一般附件對照組（非 Clip）",
+        Object.assign({}, shortOpts, { clip: false, totalSize: picked.size }), false],
+      ["2 Clip 短檔名/短標題", shortOpts, appendBytes > 0],
+    ];
+    if (myId && participants.ids.indexOf(myId) === -1) {
+      attempts.push(["3 Clip + 自己為參與者",
+        Object.assign({}, shortOpts, { participantIds: participants.ids.concat([myId]) }),
+        appendBytes > 0]);
+    }
+    const report = ["診斷模式結果（檔案 " + picked.filename + "，" +
+      formatBytes(picked.size) + "，" + (codecs.join("/") || "未知編碼") + "）："];
+    for (const [label, attemptOpts, appendFooter] of attempts) {
+      const result = await attempt(label, attemptOpts, appendFooter);
+      if (result.ok) {
+        const att = (result.sent.attachments || [])[0] || {};
+        report.push(label + "：成功（message=" + result.sent.id +
+          "，flags=" + att.flags + "）");
+        if (attemptOpts.clip !== false) {
+          localNote(channelId, report.join("\n"));
+          reportSuccess(result.sent);
+          return;
+        }
+      } else {
+        report.push(label + "：失敗（" + result.stage + " HTTP " + result.status +
+          "）" + result.body);
+      }
+    }
+    if (!myId) report.push("（讀不到自己的 ID，略過第 3 步）");
+    localNote(channelId, report.join("\n"));
+    toast("診斷完成，結果在頻道的本機訊息");
   }
 
   async function safeText(res) {
