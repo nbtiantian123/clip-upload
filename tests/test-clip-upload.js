@@ -23,7 +23,7 @@ function resetMocks() {
     ok: true, path: "C:\\Videos\\teamfight.mp4", filename: "teamfight.mp4",
     size: 1000, isMp4: true, brand: "isom", codecs: ["avc1", "mp4a"],
     durationSecs: 30.5, width: 1920, height: 1080,
-    hasClipFooter: false, footerMetadata: null, appendBytes: 22,
+    hasClipFooter: false, footerMetadata: null, appendBytes: 20,
   };
   slotResponse = {
     ok: true, status: 200,
@@ -61,7 +61,7 @@ global.phoenix = {
       if (name === "pick_clip_file") return JSON.stringify(pickResult);
       if (name === "upload_clip") {
         const req = JSON.parse(payload);
-        return JSON.stringify({ ok: true, status: 200, bytesSent: 1000 + (req.appendFooter ? 22 : 0), appendedFooter: req.appendFooter });
+        return JSON.stringify({ ok: true, status: 200, bytesSent: 1000 + (req.appendFooter ? 20 : 0), appendedFooter: req.appendFooter });
       }
       return "{}";
     },
@@ -108,7 +108,7 @@ async function main() {
 
   // Payload shapes match the gist field for field.
   const opts = {
-    filename: "teamfight.mp4", totalSize: 1022, slotId: "42",
+    filename: "teamfight.mp4", totalSize: 1020, slotId: "42",
     message: "hi", title: "Epic", participantIds: ["111111111111111111"],
     applicationId: null, spoiler: true, remix: false,
     createdAt: "2027-01-02T00:00:00.000Z",
@@ -117,7 +117,7 @@ async function main() {
   assert.deepStrictEqual(plugin.buildSlotBody(opts), {
     content: "hi",
     files: [{
-      filename: "teamfight.mp4", file_size: 1022, id: "42",
+      filename: "teamfight.mp4", file_size: 1020, id: "42",
       is_clip: true, is_spoiler: true, is_remix: false, is_thumbnail: false,
       clip_created_at: "2027-01-02T00:00:00.000Z",
       clip_participant_ids: ["111111111111111111"],
@@ -127,7 +127,7 @@ async function main() {
   assert.deepStrictEqual(plugin.buildMessageBody(opts), {
     content: "hi",
     attachments: [{
-      id: "0", filesize: 1022, filename: "teamfight.mp4",
+      id: "0", filesize: 1020, filename: "teamfight.mp4",
       uploaded_filename: "abc/teamfight.mp4",
       is_clip: true, is_spoiler: true, is_remix: false, is_thumbnail: false,
       clip_created_at: "2027-01-02T00:00:00.000Z",
@@ -137,19 +137,19 @@ async function main() {
   });
 
   // Full flow: plain MP4 gets the footer appended in flight, so the
-  // declared file_size is size + 22 and upload_clip is told to append.
+  // declared file_size is size + 20 and upload_clip is told to append.
   resetMocks();
   await plugin.uploadClip({ channelId: "123456789012345678" });
   assert.strictEqual(calls.posts.length, 2);
   assert.strictEqual(calls.posts[0].path, "/channels/123456789012345678/attachments");
-  assert.strictEqual(calls.posts[0].body.files[0].file_size, 1022);
+  assert.strictEqual(calls.posts[0].body.files[0].file_size, 1020);
   assert.strictEqual(calls.posts[0].body.files[0].is_clip, true);
   assert.strictEqual(calls.posts[0].body.files[0].title, "teamfight");
   const uploadCall = calls.native.find((c) => c.name === "upload_clip");
   assert.strictEqual(uploadCall.payload.appendFooter, true);
   assert.strictEqual(calls.posts[1].path, "/channels/123456789012345678/messages");
   assert.strictEqual(calls.posts[1].body.attachments[0].uploaded_filename, "abc/teamfight.mp4");
-  assert.strictEqual(calls.posts[1].body.attachments[0].filesize, 1022);
+  assert.strictEqual(calls.posts[1].body.attachments[0].filesize, 1020);
   assert.ok(calls.locals[0].text.includes("flags=1"));
 
   // Already-stamped clip: no append, metadata fills participants/app/title.
