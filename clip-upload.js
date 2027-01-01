@@ -1,6 +1,6 @@
 // @name clip-upload
 // @description Upload a local MP4 as a Discord Clip: composer button, pick a file, confirm, and it is sent with the Clip presentation (title, participants, Remix) instead of as a plain video attachment. Desktop Windows only (native library).
-// @version 0.1.3
+// @version 0.1.4
 // @author Muse 貞德
 // @permissions discord-write messages native
 "use strict";
@@ -56,6 +56,11 @@
       description: "留空 = 用檔名（不含 .mp4）",
       default: "",
     },
+    applicationId: {
+      type: "text", title: "Application ID（遊戲/應用）",
+      description: "Clip 所屬遊戲/應用的 ID（17-20 位數字），可留空。開發者模式下右鍵正在玩的遊戲活動可複製；選到真 Clip 檔時會自動帶入（此欄位優先）",
+      default: "",
+    },
     message: {
       type: "text", title: "訊息文字",
       description: "和 Clip 一起送出的文字，可留空",
@@ -64,11 +69,6 @@
     participants: {
       type: "text", title: "參與者 ID",
       description: "使用者 ID，以空白或逗號分隔，最多 100 個；留空 = 無參與者。選到真 Clip 檔時會自動帶入檔案內的名單（此欄位優先）",
-      default: "",
-    },
-    applicationId: {
-      type: "text", title: "Application ID",
-      description: "Clip 所屬遊戲/應用的 ID，可留空。選到真 Clip 檔時會自動帶入（此欄位優先）",
       default: "",
     },
     spoiler: { type: "switch", title: "劇透（spoiler）", default: false },
