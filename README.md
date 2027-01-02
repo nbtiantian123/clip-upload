@@ -103,6 +103,9 @@ hash；Sunbird 第一次使用時下載、驗證並快取，你只需要安裝 J
 
 ## 限制 / 未實作（探針版範圍）
 
+- Premiere Pro 匯出的 mp42 容器會被伺服器回 50174（2027-01-02
+  實測，1584x652/High@L4 亦然）；先用 ffmpeg 重編
+  （libx264 High + AAC + faststart）再上傳即可，解析度本身不限。
 - 只接受 `.mp4`（檔頭需有 ftyp）；不做轉檔，HEVC 等格式請先用
   ffmpeg 重編：`ffmpeg -i in.mp4 -movflags +faststart -pix_fmt yuv420p
   -c:v libx264 -profile:v high -level 4.0 -c:a aac -b:a 128k out.mp4`
