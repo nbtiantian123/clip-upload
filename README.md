@@ -18,20 +18,18 @@ gist 分兩步：先用客戶端內部媒體引擎 `updateClipMetadata(path, "{}
 查證結果：
 
 - **Phoenix 沒有 webpack，Sunbird 插件摸不到 `updateClipMetadata`。**
-  但那個呼叫實際寫進檔案的東西很簡單：檔尾附加 ASCII `uuid` ＋
-  硬編碼的 16-byte UUID `a1c85299-3346-4db8-88f0-83f57a75a5ef` ＋
-  metadata JSON（gist 傳 `"{}"`）。Discord 伺服器驗的就是這個標記。
-  佐證：Equicord 的 ClipUpload 插件解析真 Clip 檔時找的正是這串
-  marker，後面接 JSON（`applicationId` / `applicationName` / `users` /
-  `version` 等欄位）；Discord Userdoccers 的訊息文件也寫了同樣的
-  附加方式。真 Clip 檔就是 MP4 本體後面掛這串 footer。
+  但真 Clip 檔的 footer 結構很單純：MP4 本體後面掛一個正確的
+  **uuid box**——`[4-byte box size]["uuid"][16-byte UUID
+  a1c85299-3346-4db8-88f0-83f57a75a5ef][metadata JSON]`。
+  JSON 用 `{}` 就夠（共 26 bytes）；**size 前綴不可省**，少了它
+  box 無效，伺服器回 HTTP 500（2027-01-02 以剪輯庫真 Clip 檔
+  對照後實機驗證成功）。真 Clip 的 JSON 欄位較多（id、createdAt、
+  version 6、applicationName、users、length、thumbnail 等），
+  上傳不需要。
 - 所以本插件**不修改你的原始檔案**：native DLL 在上傳 PUT 時把
-  22 bytes footer（`uuid` + UUID + `{}`，與 `updateClipMetadata`
-  寫入的相同）接在串流尾巴一起送出。實機訊息 POST 曾回 HTTP 500
-  （footer 帶 `{}` 與 marker-only 都一樣），0.1.3 起 payload 全面
-  對齊 Equicord ClipUpload 的已驗證形狀再驗證（見版本紀錄）。
-  選到的檔案若已內含 marker（真 Clip），就原樣上傳，並自動把檔案內
-  的參與者 / Application ID / 應用名稱帶進設定缺口（設定欄位優先）。
+  26 bytes uuid box 接在串流尾巴一起送出。選到的檔案若已內含
+  footer（真 Clip），就原樣上傳，並自動把檔案內的參與者 /
+  Application ID / 應用名稱帶進設定缺口（設定欄位優先）。
 - **上傳欄位走 `discord-write` 原始請求**：`phoenix.discord.post`
   直接送 gist 的 payload（上傳槽與訊息 POST 都帶 `is_clip`、
   `is_spoiler`、`is_remix`、`is_thumbnail`、`clip_created_at`、
