@@ -12,11 +12,13 @@
   const DLL_URL = "https://github.com/nbtiantian123/clip-upload/releases/download/v0.1.6/clip-upload-native.dll";
   const DLL_SHA256 = "62c785d8e15a4f2f5d6b81c9a5a04d05f20de43b5b479ab8ea3076a00a22b9ae";
 
-  // The clip footer the native side appends in flight: "uuid" + the
-  // hardcoded 16-byte UUID + "{}" = 22 bytes, exactly what Discord's
-  // updateClipMetadata(path, "{}") appends. JS only needs the length,
-  // to declare the true file_size when requesting the upload slot.
-  const FOOTER_BYTES = 26; // uuid box: size+"uuid"+16B UUID+"{}"
+  // The clip footer the native side appends in flight is a proper MP4
+  // uuid box at EOF: [u32 BE box size]["uuid"][16-byte clip UUID]
+  // [metadata JSON]. With "{}" that is 26 bytes. The size prefix is
+  // essential: without it the box is invalid and Discord answers
+  // HTTP 500 (verified on-client 2027-01-02 against a real clip file).
+  // JS only needs the length, to declare the true file_size.
+  const FOOTER_BYTES = 26;
   const CLIP_SIZE_LIMIT = 100 * 1024 * 1024; // clips get a 100 MiB default limit
 
   let nativeLib = null;
